@@ -54,7 +54,7 @@ const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+Stri
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const nice=k=>new Date(k+'T00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
 const now=new Date(),today=iso(now);
-let habits=['Wake up early','Eat healthy','Exercise','Meditation','Read 10 pages','Plan tomorrow'],LC=['Life style','Business','Agriculture','Health'],E={},N=[],L=[],V={},page='today',day=today,yr=now.getFullYear(),mo=now.getMonth(),kind='All',cat='All',sel='',ed='',uid=0,scoreMode=String(now.getFullYear()),calPopOpen=false;
+let habits=['Wake up early','Eat healthy','Exercise','Meditation','Read 10 pages','Plan tomorrow'],LC=['Life style','Business','Agriculture','Health'],E={},N=[],L=[],V={},page='today',day=today,yr=now.getFullYear(),mo=null,kind='All',cat='All',moodFilter='',learnCat='',sel='',ed='',uid=0,scoreMode=String(now.getFullYear()),calPopOpen=false;
 const getLogo=()=>{try{return localStorage.getItem(LOGO_KEY)||''}catch{return ''}};
 const showOverall=()=>{try{return localStorage.getItem(OVERALL_KEY)==='true'}catch{return false}};
 function applyLogo(){const src=getLogo(),el=$('#logo');if(el){if(src){el.src=src;el.style.display='block'}else{el.removeAttribute('src');el.style.display='none'}}}
@@ -66,7 +66,7 @@ const avg=f=>{const a=Object.keys(E).filter(f).map(k=>pct(E[k]));return a.length
 const ring=(p,l)=>`<div><div class="ring" style="--p:${p}"><i>${p}%</i></div>${l}</div>`;
 function rings(){const w=new Date(now);w.setDate(w.getDate()-((w.getDay()+6)%7));return `<div class="card rings">${ring(pct(get(today)),'Today')+ring(avg(k=>k>=iso(w)&&k<=today),'This week')+ring(avg(k=>k.startsWith(today.slice(0,7))),'This month')}</div>`}
 const opt=(a,v)=>a.map(o=>`<option ${o==v?'selected':''}>${esc(o)}</option>`).join('');
-const catOpt=v=>`<option value="All" ${v=='All'?'selected':''}>All</option><optgroup label="Life">${opt(C,v)}</optgroup><optgroup label="Knowledge">${opt(LC,v)}</optgroup>`;
+const catOpt=v=>`<option value="All" ${v=='All'?'selected':''}>All</option><optgroup label="Life">${opt(C,v)}</optgroup><optgroup label="Learn">${opt(LC,v)}</optgroup>`;
 const row=i=>`<button class="item ${i.id==sel?'on':''}" data-s="${i.id}"><small class="tag"><span>${i.k[0]}</span>${esc((i.c||'').toLowerCase())}</small><br><b>${esc(i.t||i.c)}</b><br><small>${nice(i.d)}</small></button>`;
 function detail(i){if(!i)return '';const link=u=>/^https?:\/\//.test(u)?`<a style="color:var(--mint)" href="${esc(u)}" target="_blank" rel="noopener">${esc(u.slice(0,40))}</a>`:esc(u);
 return `<h3>${esc(i.t||nice(i.d))}</h3><span class="m">${nice(i.d)}, ${i.k}${i.c?', '+esc(i.c):''}${i.r?', '+i.r+'/5':''}</span><p>${esc(i.x)}</p>${i.src?'<p>Source: '+link(i.src)+'</p>':''}${i.key?'<p>Takeaway: '+esc(i.key)+'</p>':''}${i.next?'<p>Follow-up: '+esc(i.next)+'</p>':''}${(i.p||[]).map(u=>`<img class="thumb" src="${img(u)}" alt="Photo">`).join('')}<div class="row"><button data-e="${i.id}">Edit</button></div>`}
@@ -77,15 +77,36 @@ return `<div class="row"><input type="date" id="date" value="${day}"><span class
 <div class="row">How good? ${[1,2,3,4,5].map(n=>`<button data-r="${n}" class="${n==e.r?'on':''}">${n}</button>`).join('')}</div><div id="pk-d">${pics('d')}</div></section></div>
 <section class="card" id="notes"><h3>Notes</h3><div class="row"><input id="nt" style="flex:1;min-width:0" placeholder="Name, number, thing to look up"><button id="addn">Add note</button></div>${N.slice().reverse().map(n=>`<div class="row"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(n.x)}<br><small class="m">${nice(n.d)}</small></span><button data-x="${n.id}" aria-label="Delete note">✕</button></div>`).join('')}</section>
 <section class="card f" id="learn"><h3>${ed?'Edit learning':'Learn'}</h3><input id="lt" placeholder="Topic" value="${esc(l.t)}"><select id="lc" aria-label="Category">${opt(LC,l.c)}</select><textarea id="lx" placeholder="What did you learn?">${esc(l.x)}</textarea><input id="ls" placeholder="Source link" value="${esc(l.src)}"><input id="lk" placeholder="Key takeaway" value="${esc(l.key)}"><input id="ln" placeholder="Follow-up action" value="${esc(l.next)}"><label>Importance <select id="lr">${opt([1,2,3,4,5],l.r)}</select></label><div id="pk-l">${pics('l')}</div><button id="addl" class="on">Save learning</button></section>`}
-function calGridHTML(){const list=all().filter(i=>i.d.startsWith(yr+'-')&&(kind=='All'||i.k==kind)&&(cat=='All'||i.c==cat)),days=new Set(list.filter(i=>+i.d.slice(5,7)==mo+1).map(i=>i.d));
-let g='MTWTFSS'.split('').map(d=>`<small>${d}</small>`).join('')+'<span></span>'.repeat((new Date(yr,mo,1).getDay()+6)%7);
-for(let d=1;d<=new Date(yr,mo+1,0).getDate();d++){const k=iso(new Date(yr,mo,d));g+=`<button data-d="${k}" class="${days.has(k)?'has':''}">${d}</button>`}
-return `<div class="cal-pop-head"><b>${MN[mo]} ${yr}</b><button id="closeCalPop" aria-label="Close">✕</button></div><div class="cal">${g}</div>`}
+function calMatches(i){
+  if(!i.d.startsWith(yr+'-'))return false;
+  if(kind!='All'&&i.k!=kind)return false;
+  if(cat=='Life'){
+    if(i.k!='Diary')return false;
+    if(moodFilter&&i.c!=moodFilter)return false;
+  }else if(cat=='Learn'){
+    if(i.k!='Learn')return false;
+    if(learnCat&&i.c!=learnCat)return false;
+  }
+  return true;
+}
+function calGridHTML(){
+  const list=all().filter(calMatches),days=new Set(list.filter(i=>mo!==null&&+i.d.slice(5,7)==mo+1).map(i=>i.d));
+  const m=mo===null?now.getMonth():mo;
+  let g='MTWTFSS'.split('').map(d=>`<small>${d}</small>`).join('')+'<span></span>'.repeat((new Date(yr,m,1).getDay()+6)%7);
+  for(let d=1;d<=new Date(yr,m+1,0).getDate();d++){const k=iso(new Date(yr,m,d));g+=`<button data-d="${k}" class="${days.has(k)?'has':''}">${d}</button>`}
+  return `<div class="cal-pop-head"><b>${MN[m]} ${yr}</b><button id="closeCalPop" aria-label="Close">✕</button></div><div class="cal">${g}</div>`
+}
 function renderCalPop(){const p=$('#calPop');if(!p)return;if(page=='cal'&&calPopOpen){p.innerHTML=calGridHTML();p.style.display='block'}else{p.style.display='none'}}
-function calPage(){const list=all().filter(i=>i.d.startsWith(yr+'-')&&(kind=='All'||i.k==kind)&&(cat=='All'||i.c==cat)).sort((a,b)=>a.d<b.d?-1:1);
-const inM=m=>list.filter(i=>+i.d.slice(5,7)==m+1),days=m=>new Set(inM(m).map(i=>i.d)),items=inM(mo);if(!items.some(i=>i.id==sel))sel=items.length?items[items.length-1].id:'';
-return `<div class="row"><select id="yr" aria-label="Year">${opt([...new Set([now.getFullYear(),...all().map(i=>+i.d.slice(0,4))])].sort(),yr)}</select><select id="kd" aria-label="Type">${opt(['All','Diary','Notes','Learn'],kind)}</select><select id="ct" aria-label="Category">${catOpt(cat)}</select></div>
-<div class="cal-layout"><div class="months-v">${MN.map((m,i)=>`<button data-m="${i}" class="${i==mo?'on':''}"><span>${m}</span><span>(${days(i).size})</span></button>`).join('')}</div><div class="card list"><div>${items.map(row).join('')||'<span class="m">Nothing here yet.</span>'}</div><div>${detail(items.find(i=>i.id==sel))}</div></div></div>`}
+function calPage(){
+  const list=all().filter(calMatches).sort((a,b)=>a.d<b.d?-1:1);
+  const inM=m=>list.filter(i=>+i.d.slice(5,7)==m+1),days=m=>new Set(inM(m).map(i=>i.d));
+  const items=mo===null?list:inM(mo);
+  if(!items.some(i=>i.id==sel))sel=items.length?items[items.length-1].id:'';
+  const moodBar=cat=='Life'?`<div class="row">${C.map(m=>`<button data-mood="${m}" class="${moodFilter==m?'on':''}">${m}</button>`).join('')}</div>`:'';
+  const learnBar=cat=='Learn'?`<div class="row">${LC.map(c=>`<button data-lcat="${esc(c)}" class="${learnCat==c?'on':''}">${esc(c)}</button>`).join('')}</div>`:'';
+  return `<div class="row"><select id="yr" aria-label="Year">${opt([...new Set([now.getFullYear(),...all().map(i=>+i.d.slice(0,4))])].sort(),yr)}</select><select id="kd" aria-label="Type">${opt(['All','Diary','Notes','Learn'],kind)}</select><button data-cat="Life" class="${cat=='Life'?'on':''}">Life</button><button data-cat="Learn" class="${cat=='Learn'?'on':''}">Learn</button></div>${moodBar}${learnBar}
+<div class="cal-layout"><div class="months-v">${MN.map((m,i)=>`<button data-m="${i}" class="${i==mo?'on':''}"><span>${m}</span><span>(${days(i).size})</span></button>`).join('')}</div><div class="card list"><div>${items.map(row).join('')||'<span class="m">Nothing here yet.</span>'}</div><div>${detail(items.find(i=>i.id==sel))}</div></div></div>`
+}
 function searchPage(){return `<div class="row"><input id="q" style="flex:1;min-width:0" type="search" autocomplete="off" placeholder="hair, jan 5, jan 5 health, happy"><select id="so" aria-label="Sort"><option>Newest</option><option>Oldest</option><option>Most opened</option></select></div><div id="res"></div>`}
 function find(){let q=$('#q').value.toLowerCase().replace(/\b(list|all)\b/g,''),m=-1,d=0;
 q=q.replace(/\b(?:(\d{1,2})\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b(?:\s+(\d{1,2})\b)?/,(s,a,b,c)=>{m=MN.findIndex(x=>x.toLowerCase()==b);d=+(a||c||0);return ''});
@@ -137,7 +158,7 @@ function pickPic(k,live){const n=document.createElement('input');n.type='file';n
 async function camera(k){if(matchMedia('(pointer:coarse)').matches)return pickPic(k,true);let s;try{s=await navigator.mediaDevices.getUserMedia({video:true})}catch(e){return say(k,'The camera is not available here. Use Upload.')}
 const o=document.createElement('div');o.id='cam';o.innerHTML='<video autoplay playsinline muted></video><button class="on">Capture</button><button>Cancel</button>';$('#app').append(o);const v=o.querySelector('video'),[take,no]=o.querySelectorAll('button');v.srcObject=s;const end=()=>{s.getTracks().forEach(t=>t.stop());o.remove()};no.onclick=e=>{e.stopPropagation();end()};take.onclick=e=>{e.stopPropagation();if(!v.videoWidth)return;const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);c.toBlob(b=>{end();addPic(b,k)},'image/jpeg',.85)}}
 function menu(o){$('#nav').classList.toggle('open',o);$('#shade').style.display=o?'block':'none'}
-function go(p){page=p;sel='';calPopOpen=false;if(P[p][1]==calPage){kind='All';cat='All';const l=all().map(i=>i.d).filter(d=>d<=today).sort().pop()||today;yr=+l.slice(0,4);mo=+l.slice(5,7)-1}menu(false);draw();$('#scroll').scrollTop=0;if(p=='search')$('#q').focus()}
+function go(p){page=p;sel='';calPopOpen=false;if(P[p][1]==calPage){kind='All';cat='All';moodFilter='';learnCat='';mo=null;const l=all().map(i=>i.d).filter(d=>d<=today).sort().pop()||today;yr=+l.slice(0,4)}menu(false);draw();$('#scroll').scrollTop=0;if(p=='search')$('#q').focus()}
 const down=id=>$('#'+id).scrollIntoView({behavior:'smooth'});
 function csv(t){const R=[[]];let f='',q=0;for(let i=0;i<t.length;i++){const c=t[i];if(q){if(c=='"'){if(t[i+1]=='"'){f+=c;i++}else q=0}else f+=c}else if(c=='"')q=1;else if(c==','){R.at(-1).push(f);f=''}else if(c=='\n'){R.at(-1).push(f.replace(/\r$/,''));f='';R.push([])}else f+=c}R.at(-1).push(f);const h=R.shift().map(x=>x.replace('\ufeff',''));return R.map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]||''])))}
 $('#app').onclick=ev=>{if(ev.target.id=='shade')return menu(false);
@@ -149,11 +170,14 @@ if(id=='closeCalPop'){calPopOpen=false;return draw()}
 if(id=='logoRm'){try{localStorage.removeItem(LOGO_KEY)}catch{}return draw()}
 if(d.sm){scoreMode=d.sm;return draw()}
 if(d.today){day=today;ed='';D=null;return go('today')}if(d.cam)return camera(d.cam);if(d.up)return pickPic(d.up);if(d.del){const k=d.del[0];(k=='d'?edit(day).p:D.p).splice(d.del.slice(1),1);$('#pk-'+k).innerHTML=pics(k);return}if(id=='fab'){if(page!='today')go('today');return down('diary')}if(d.go)return down(d.go);
-if(d.d){const i=all().find(i=>i.d==d.d&&(kind=='All'||i.k==kind)&&(cat=='All'||i.c==cat));if(i){sel=i.id;calPopOpen=false;return draw()}day=d.d;return go('today')}
+if(d.cat){cat=cat==d.cat?'All':d.cat;moodFilter='';learnCat='';return draw()}
+if(d.mood){moodFilter=moodFilter==d.mood?'':d.mood;return draw()}
+if(d.lcat){learnCat=learnCat==d.lcat?'':d.lcat;return draw()}
+if(d.d){const i=all().find(i=>i.d==d.d&&calMatches(i));if(i){sel=i.id;calPopOpen=false;return draw()}day=d.d;return go('today')}
 if(d.s){sel=d.s;V[sel]=(V[sel]||0)+1;return page=='search'?find():draw()}
 if(d.e){const i=all().find(x=>x.id==d.e);day=i.d;ed=i.k=='Learn'?i.id:'';D=ed?{...i,p:[...(i.p||[])]}:null;go('today');return down(i.k.toLowerCase())}
 if(d.h){const e=edit(day),h=habits[d.h];e.done=e.done.includes(h)?e.done.filter(x=>x!=h):[...e.done,h];e.n=habits.length}
-else if(d.r)edit(day).r=+d.r;else if(d.m)mo=+d.m;else if(d.x)N=N.filter(n=>n.id!=d.x);
+else if(d.r)edit(day).r=+d.r;else if(d.m!==undefined){const m=+d.m;mo=mo===m?null:m}else if(d.x)N=N.filter(n=>n.id!=d.x);
 else if(d.rm)(d.rm[0]=='h'?habits:LC).splice(d.rm.slice(1),1);
 else if(id=='addh'||id=='addc'){const v=$('#new'+id[3]).value.trim(),a=id=='addh'?habits:LC;if(!v||a.includes(v))return;a.push(v)}
 else if(id=='addn'){const v=$('#nt').value.trim();if(!v)return;N.push({id:'n'+Date.now(),d:day,x:v})}
@@ -194,3 +218,4 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)return queu
 addEventListener('online',sync);setInterval(sync,60000);
 (async()=>{db=await idb();const s=await tx('readonly',o=>o.get('state'));if(s){({M,url,key,since,V,PH}=s);for(const k in M)apply(k,JSON.parse(M[k].s))}else M['s:main']={u:0,s:DEF};draw();sync();navigator.storage?.persist?.();if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})().catch(e=>{document.body.textContent='Could not open storage: '+e.message});
 </script></body></html>
+```[cite: 2]
