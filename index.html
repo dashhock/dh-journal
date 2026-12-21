@@ -1,3 +1,1547 @@
+
+Gemini
+New chat
+Library
+Images
+Scheduled
+Customise
+
+More
+New notebook
+Journal Access Control
+Conversation with Gemini
+// DH Journal backend. Paste into the Apps Script editor of your Google Sheet.
+
+const HEAD = ['key','updated','stamp','date','title','category','text','json'];
+
+const TABS = {e:'Diary', n:'Notes', l:'Learn', s:'Settings'};
+
+
+
+function setup() { // run once
+
+Object.values(TABS).forEach(tab_);
+
+const p = PropertiesService.getScriptProperties();
+
+if (!p.getProperty('KEY')) p.setProperty('KEY', Utilities.getUuid() + Utilities.getUuid());
+
+if (!p.getProperty('FOLDER')) p.setProperty('FOLDER', DriveApp.createFolder('DH Journal Photos').getId());
+
+ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+
+ScriptApp.newTrigger('backup').timeBased().onMonthDay(1).atHour(2).create();
+
+Logger.log('Your secret key: ' + p.getProperty('KEY'));
+
+}
+
+function backup() {
+
+const ss = SpreadsheetApp.getActive();
+
+DriveApp.getFileById(ss.getId()).makeCopy('DH Journal backup ' + new Date().toISOString().slice(0,10));
+
+}
+
+function tab_(name) {
+
+const ss = SpreadsheetApp.getActive();
+
+let sh = ss.getSheetByName(name);
+
+if (!sh) { sh = ss.insertSheet(name); sh.getRange('A:H').setNumberFormat('@'); sh.appendRow(HEAD); }
+
+return sh;
+
+}
+
+// Moves each photo into "Diary photos" or "Learn photos" and names it: date - title - category.
+
+function sortPhotos_(type, date, v) {
+
+if (!v.p || !v.p.length) return;
+
+const root = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('FOLDER'));
+
+const sub = type === 'e' ? 'Diary photos' : 'Learn photos';
+
+const found = root.getFoldersByName(sub);
+
+const folder = found.hasNext() ? found.next() : root.createFolder(sub);
+
+const base = [date, v.t, v.c].filter(String).join(' - ').replace(/[\\/]/g, ' ');
+
+v.p.forEach((u, i) => {
+
+if (u.indexOf('drive:') !== 0) return;
+
+try {
+
+const f = DriveApp.getFileById(u.slice(6));
+
+f.setName(base + ' (' + (i + 1) + ').jpg');
+
+f.moveTo(folder);
+
+} catch (err) { Logger.log('Photo not sorted: ' + err.message); }
+
+});
+
+}
+
+const safe_ = v => { const t = String(v || '').slice(0, 49000); return /^[=+\-@]/.test(t) ? "'" + t : t; };
+
+const out_ = o => ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+
+
+
+function doPost(e) {
+
+const lock = LockService.getScriptLock();
+
+try {
+
+const q = JSON.parse(e.postData.contents), props = PropertiesService.getScriptProperties();
+
+if (q.key !== props.getProperty('KEY')) return out_({error:'Wrong secret key'});
+
+const folder = () => DriveApp.getFolderById(props.getProperty('FOLDER'));
+
+if (q.action === 'photo') {
+
+const blob = Utilities.newBlob(Utilities.base64Decode(q.data.split(',')[1]), 'image/jpeg', 'photo-' + Date.now() + '.jpg');
+
+return out_({id: folder().createFile(blob).getId()});
+
+}
+
+if (q.action === 'getphoto') {
+
+const b = DriveApp.getFileById(q.id).getBlob();
+
+return out_({data: 'data:image/jpeg;base64,' + Utilities.base64Encode(b.getBytes())});
+
+}
+
+lock.waitLock(30000);
+
+const now = Date.now(), records = [];
+
+Object.keys(TABS).forEach(type => {
+
+const sh = tab_(TABS[type]), rows = sh.getDataRange().getValues(), at = {};
+
+rows.forEach((r, i) => { if (i) at[r[0]] = i; });
+
+let changed = false;
+
+q.changes.filter(c => c.k[0] === type).forEach(c => {
+
+if (c.v.length > 49000) throw Error('One entry is too long, please split it');
+
+let i = at[c.k];
+
+if (i === undefined) { i = at[c.k] = rows.length; rows.push([]); }
+
+else if (Number(rows[i][1]) > c.u) return;
+
+const v = JSON.parse(c.v) || {};
+
+rows[i] = [c.k, c.u, now, type === 'e' ? c.k.slice(2) : v.d || '', safe_(v.t), safe_(v.c), safe_(v.x), c.v];
+
+changed = true;
+
+if (type === 'e' || type === 'l') sortPhotos_(type, type === 'e' ? c.k.slice(2) : v.d, v);
+
+});
+
+if (changed) sh.getRange(1, 1, rows.length, 8).setNumberFormat('@').setValues(rows.map((r, i) =>
+
+i ? r.map((x, j) => j > 3 && j < 7 ? safe_(x) : String(x)) : HEAD));
+
+rows.forEach((r, i) => { if (i && Number(r[2]) >= q.since) records.push({k:r[0], u:Number(r[1]), v:r[7]}); });
+
+});
+
+return out_({records: records, now: now});
+
+} catch (err) {
+
+return out_({error: err.message});
+
+} finally {
+
+if (lock.hasLock()) lock.releaseLock();
+
+}
+
+}
+
+
+
+
+
+in this journal who all can alter the details
+
+Based on the code, three groups of people can alter the details in this journal:
+
+1. Anyone with the Web App URL + Secret KEY
+The doPost function protects the backend using a single shared secret stored in PropertiesService:
+
+JavaScript
+if (q.key !== props.getProperty('KEY')) return out_({error:'Wrong secret key'});
+Anyone who has both the deployed Web App URL and that KEY can add, overwrite, or modify entries in the Diary, Notes, Learn, and Settings tabs, as well as upload photos.
+
+Deployment caveat: This applies if the Web App is deployed with Who has access: Anyone. If you set it to Only myself, only your Google account can call the endpoint (even if someone else learns the KEY).
+
+2. The Google Account Owner
+Because the script runs inside your Google Sheet, the account owner always has full access to:
+
+Edit or delete any row in the Google Sheet.
+
+View, regenerate, or leak the KEY in Project Settings → Script Properties.
+
+Modify the Apps Script code and triggers (like the monthly backup copy).
+
+Edit or delete files in the DH Journal Photos Drive folder and any backup copies.
+
+3. Anyone Shared as an "Editor" on the Sheet or Drive Folder
+Sheet Editors: Anyone you share the Google Sheet with as an Editor can directly change cell values, and in Google Sheets, Editors can also open the bound Apps Script project to view the code and read the KEY from Script Properties.
+
+Folder Editors: Anyone shared as an Editor on the DH Journal Photos folder can rename, move, add, or delete photos.
+
+Two Subtle Security Risks in the Code
+If someone does get hold of your KEY, they can affect more than just your journal:
+
+Moving/renaming other Drive files: In sortPhotos_, DriveApp.getFileById(u.slice(6)) accepts any drive: file ID without checking if it belongs to the DH Journal Photos folder. Someone with the KEY could submit another file's ID and rename/move it into your photos folder.
+
+Reading other Drive files: In doPost, the getphoto action calls DriveApp.getFileById(q.id) with no folder check, meaning anyone with the KEY could read any file in your Drive if they know its ID.
+
+If you want to keep it strictly private to yourself, keep the Google Sheet and DH Journal Photos folder unshared, treat the KEY like a password, and consider deploying the Web App with access set to Only myself (if your frontend setup supports it) or rotating the KEY if it's ever exposed.
+
+i send this https://dashhock.github.io/dh-journal
+
+one who can see and what thell see
+
+Sending [https://dashhock.github.io/dh-journal](https://dashhock.github.io/dh-journal) does not give anyone access to your Google Sheet, your photos, or your journal entries. It is just a frontend web link (hosted on GitHub Pages).
+
+1. Who can see it
+Anyone you sent the link to (and anyone else who has the URL) can open that webpage.
+
+Because GitHub Pages sites are generally public, search engines or anyone browsing the author's GitHub Pages links could also reach it if it isn't restricted.
+
+2. What they will see
+The app interface only — the layout, buttons, forms, and whatever static instructions/demo text are built into the page.
+
+Not your private data by default: Your Diary, Notes, Learn, Settings, and DH Journal Photos live in your Google Sheet and your Google Drive, not on dashhock.github.io.
+
+Exception (only if you already pasted it into the app): If you typed your Apps Script Web App URL and secret KEY into that site and the site saves them in your browser (localStorage / URL hash), someone with physical access to your browser could see what's stored there. Sending the link itself does not send your KEY or entries to the recipient.
+
+Quick check if you're worried about leaks
+Open the link in an Incognito/Private window — verify it loads a blank/logged-out app with no entries or KEY pre-filled.
+
+Confirm your Google Sheet and DH Journal Photos folder in Drive are set to Restricted (not shared).
+
+If you ever typed your KEY into a third-party page and aren't sure it stayed local, rotate/change KEY in Apps Script (Project Settings → Script Properties) and update your app.
+
+as of now it is in git hub any one can download it and use it right
+
+Yes — if the GitHub repository is public, anyone can download, fork, and run the frontend code on their own Google Sheet, as long as they don't have your personal Apps Script Web App URL or secret KEY.   
+Kloudle
+
+What someone else can and cannot do
+Can do (if repo is public): Download the files, read the code, fork it, paste the Apps Script backend into their own Google Sheet, run setup(), and get their own KEY and DH Journal Photos folder.
+
+Cannot do (unless leaked): Read or edit your journal entries, your Google Sheet, or your Drive photos — those stay in your Google account, not inside the GitHub repo.
+
+Can do (if repo is private): Nobody outside your account/collaborators can view or download it, and standard GitHub Pages hosting for that repo is unpublished on GitHub Free personal accounts.   
+GitHub Docs
+
+Quick safety check before leaving it public
+Check for hardcoded secrets: Make sure your Apps Script Web App URL, KEY, or Drive/Sheet IDs are not committed in any file, branch, or past commit history.   
+Kloudle
+
+Add a license if you want reuse to be explicit: Public visibility lets people view/fork, while a license (like MIT) clarifies reuse terms.   
+Kloudle
+
+If you want to stop downloads: Open the repo on GitHub → Settings → Danger Zone → Change repository visibility → Private (note that existing public forks stay public).   
+GitHub Docs
+
+so for using this they got do do like connect these google sheet with this like web app url and secret kee thats it
+
+Yes, that’s it. Each user only needs to connect their own Google Sheet to the web app using two things: their Web App URL and their secret key.
+
+Here is the exact one-time setup anyone else would do to use their own private copy:
+
+Create a blank Google Sheet in their own Google account.
+
+Paste the Apps Script backend: Open Extensions → Apps Script, replace the default code with the backend script, and click Save.
+
+Run setup() once: Select setup in the toolbar, click Run, and approve the permissions prompt.
+
+Verification: In the Execution log, a line appears showing Your secret key: ..., and the Sheet now has four tabs (Diary, Notes, Learn, Settings).
+
+Deploy as a Web App: Click Deploy → New deployment, choose Web app, set Execute as to Me and Who has access to Anyone, then click Deploy.
+
+Verification: Google displays a Web app URL ending in /exec.
+
+Connect the frontend: Open [https://dashhock.github.io/dh-journal](https://dashhock.github.io/dh-journal), paste their Web App URL and their secret key into the app's settings, and save.
+
+Verification: Saving a test entry in the web app adds a new row in their own Google Sheet.
+
+Because both the Web App URL and the secret key belong to each user's own Sheet, everyone gets a completely separate, private journal—none of them can see or touch your data.
+
+i have the dh logo in the user interface
+
+The DH logo is part of the frontend UI files hosted in your GitHub repository (dashhock.github.io/dh-journal). Because it is static branding built into the webpage, anyone who opens the link or downloads the repo will see it—and if they fork the repo for themselves, they can easily replace or remove it in their own copy.
+
+If you want to change or remove the logo on your live site, you can do it right in GitHub without touching your Google Sheet or Apps Script backend:
+
+Open your repository on GitHub (dh-journal).
+
+Verification: You see your site's files (typically index.html, CSS/JS files, or an image file like logo.png / icon.svg).
+
+Find the logo file or reference:
+
+If it's a separate image (e.g., logo.png, logo.svg, or favicon.ico), upload your replacement image with the same filename, or delete it.
+
+If it's written directly into index.html (as an inline <svg> or <img src="..."> / text badge), click the pencil icon (Edit) on index.html and search for DH or <svg>.
+
+Commit the change: Scroll down and click Commit changes.
+
+Verification: Wait 1–2 minutes, then refresh [https://dashhock.github.io/dh-journal](https://dashhock.github.io/dh-journal) (with Ctrl+Shift+R or Cmd+Shift+R to clear the cache) and confirm the updated UI appears.
+
+If you're trying to do something specific with the DH logo—like replacing it with another name/image, making it editable per user, or keeping it strictly as your branding—let me know and I can walk you through the exact edit.
+
+can a thing be added like
+
+ok remove the logo
+
+
+
+can some one add there own witht hte setting in the user interfae
+
+Yes, you can add a feature in your app's Settings UI that lets every user upload their own logo—and remove the hardcoded DH logo. Your current Apps Script backend already has a Settings tab (s:'Settings'), so you can save it either locally in the user's browser or inside their own Google Sheet.
+
+Two Ways to Store a User's Custom Logo
+Option A: Browser localStorage (Simplest)
+
+The user picks an image file in Settings, the app converts it to a small base64 data URL (e.g., resized to 128×128 px), and saves it in localStorage.
+
+Pros: Zero changes needed to your Apps Script backend.
+
+Cons: Only shows up on that specific browser/device.
+
+Option B: Save inside the user's Settings tab (Syncs across devices)
+
+Store the resized base64 data URL (or a drive: photo ID using your existing action: 'photo' endpoint) as a record in the Settings tab (s:...).
+
+Pros: Follows the user to any device where they connect their Sheet.
+
+Cons: If storing as base64 in the Sheet cell, keep the image under ~45 KB so it doesn't hit your backend's 49000-character limit (if (c.v.length > 49000)).
+
+How to Add It to Your Frontend (3 Parts)
+You don't need to touch your Apps Script backend if you use localStorage:
+
+Replace the hardcoded DH logo HTML with an empty/generic <img> tag (or hidden by default until a user uploads one):
+
+HTML
+<img id="app-logo" alt="Logo" style="display:none; width:36px; height:36px; border-radius:8px; object-fit:cover;">
+Add an upload & remove control inside your Settings panel:
+
+HTML
+<label>
+  Custom Logo:
+  <input type="file" id="logo-input" accept="image/*">
+</label>
+<button type="button" id="logo-remove">Remove Logo</button>
+Add the JavaScript to resize, save to localStorage, and load it on page open:
+
+JavaScript
+const logoEl = document.getElementById('app-logo');
+const logoInput = document.getElementById('logo-input');
+const logoRemove = document.getElementById('logo-remove');
+
+// Load saved logo on startup
+const savedLogo = localStorage.getItem('customLogo');
+if (savedLogo) {
+  logoEl.src = savedLogo;
+  logoEl.style.display = 'block';
+}
+
+// Resize & save when user picks an image
+logoInput.addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      const size = 128; // keeps storage tiny
+      canvas.width = size;
+      canvas.height = size;
+      canvas.getContext('2d').drawImage(img, 0, 0, size, size);
+      const dataUrl = canvas.toDataURL('image/png');
+      localStorage.setItem('customLogo', dataUrl);
+      logoEl.src = dataUrl;
+      logoEl.style.display = 'block';
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+});
+
+// Remove logo
+logoRemove.addEventListener('click', () => {
+  localStorage.removeItem('customLogo');
+  logoEl.src = '';
+  logoEl.style.display = 'none';
+  logoInput.value = '';
+});
+If you paste the HTML/JS snippet from your index.html where the DH logo and Settings section live, I can wire it directly into your exact code so you can copy-paste it into GitHub.
+
+Option A: Browser localStorage (Simplest)
+
+
+
+The user picks an image file in Settings, the app converts it to a small base64 data URL (e.g., resized to 128×128 px), and saves it in localStorage.
+
+
+
+Pros: Zero changes needed to your Apps Script backend.
+
+
+
+Cons: Only shows up on that specific browser/device. how to do this
+
+You can implement Option A (localStorage) in three steps inside your frontend (index.html / JS): add the image slot in the header, add the upload/remove controls in Settings, and wire up the resize + save logic.
+
+1. Replace the DH logo in your header
+Swap out your hardcoded DH logo markup for an <img> tag that stays hidden until a user sets one:
+
+HTML
+<img id="app-logo" alt="App logo" style="display:none; width:36px; height:36px; border-radius:8px; object-fit:cover;">
+2. Add the upload and remove controls in Settings
+Put these inside your existing Settings panel:
+
+HTML
+<div id="logo-settings">
+  <label for="logo-input">Custom logo</label>
+  <input type="file" id="logo-input" accept="image/*">
+  <button type="button" id="logo-remove">Remove logo</button>
+</div>
+3. Add the JavaScript to resize, save, and restore it
+Place this in your script (or inside a DOMContentLoaded block) so it loads on startup and updates immediately when changed:
+
+JavaScript
+const LOGO_KEY = 'dh_journal_custom_logo_v1';
+const logoImg = document.getElementById('app-logo');
+const logoInput = document.getElementById('logo-input');
+const logoRemove = document.getElementById('logo-remove');
+
+function renderLogo(dataUrl) {
+  if (dataUrl) {
+    logoImg.src = dataUrl;
+    logoImg.style.display = 'inline-block';
+  } else {
+    logoImg.removeAttribute('src');
+    logoImg.style.display = 'none';
+  }
+}
+
+// 1. Restore saved logo on load
+renderLogo(localStorage.getItem(LOGO_KEY));
+
+// 2. Resize to 128x128 and save on upload
+logoInput?.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+
+  const ctx = canvas.getContext('2d');
+  // Center-crop to square so non-square logos don't stretch
+  const side = Math.min(bitmap.width, bitmap.height);
+  const sx = (bitmap.width - side) / 2;
+  const sy = (bitmap.height - side) / 2;
+  ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, 128, 128);
+
+  const dataUrl = canvas.toDataURL('image/png');
+  try {
+    localStorage.setItem(LOGO_KEY, dataUrl);
+    renderLogo(dataUrl);
+  } catch {
+    alert('Could not save logo (browser storage full). Try a simpler image.');
+  }
+});
+
+// 3. Remove logo
+logoRemove?.addEventListener('click', () => {
+  localStorage.removeItem(LOGO_KEY);
+  if (logoInput) logoInput.value = '';
+  renderLogo(null);
+});
+Verify it works
+Open [https://dashhock.github.io/dh-journal](https://dashhock.github.io/dh-journal) and confirm no DH logo appears initially.
+
+Go to Settings, pick a PNG/JPG, and confirm the 128×128 preview appears in the header.
+
+Refresh the page (Ctrl+R / Cmd+R) — the logo should stay.
+
+Click Remove logo and refresh — it should disappear again.
+
+I WANA CHANGE SOME THING IN THIS
+
+1. IIN THIS PAGE
+
+I WANT TO REMOVE THE HAPPY SAD FROM THIS LIST
+
+2. IN CALENDR YEAR POSITION IS OK
+
+BUT I WANT MONTHS TO BE IN LEFT SIDE VERTICLE AND IT SHOWS THAT 0 OR 3 BUT IT SHOWS PLAINLY SO IT LOOKS LIKE DATE INSTED DO LIKE (0)
+
+(3 ) LIKE WISE . THEN THE CALENDER THERE CHANGE IT LIKE A BUTTON AND PLACE IT IN RIGHT TOP LIKE WHEN I PRESS THAT THEN THIS CALENDER WITH THAT GREEN THING SHOULD SHOW AS A POP UP AS BASED ON MONTH
+
+
+
+AND IN TOP THERE IS ALL AND ALL
+
+LEAVE THAT FIRST ALL. IN SECOND ALL SEPERATE THAT LIKE TWO ONE LIFE SECOND KNOWLEDGE
+
+
+
+IN LIFE THERE GOES NORMAL SPECIAL HAPPY EXTRODINARY SAD
+
+AND IN KNOWLEDGE THER EGOES REMAINIG 
+
+Here are the exact HTML, CSS, and JS changes for each update you requested in your screenshots. Since I don't have your index.html file in this chat, these are drop-in snippets matched to your current layout—just replace the matching sections in your repo.   
+image_f0cb1f.png
++ 1
+
+1. Sidebar: Remove "Happy" and "Sad"
+In your sidebar navigation list, delete the Happy and Sad buttons so only these remain:   
+image_f0cb1f.png
+
+Today
+
+Calendar
+
+Search
+
+Scores
+
+Settings   
+image_f0cb1f.png
+
+2. Calendar Top Filters: Group the Second Dropdown into "Life" and "Knowledge"
+Keep the Year dropdown and the first All dropdown as they are. Replace the options inside the second dropdown with <optgroup> labels for Life and Knowledge:   
+image_f12c5d.png
+
+HTML
+<select id="category-filter">
+  <option value="all">All</option>
+
+  <optgroup label="Life">
+    <option value="Normal">Normal</option>
+    <option value="Special">Special</option>
+    <option value="Happy">Happy</option>
+    <option value="Extraordinary">Extraordinary</option>
+    <option value="Sad">Sad</option>
+  </optgroup>
+
+  <optgroup label="Knowledge">
+    <!-- Put your remaining categories here (e.g. Trading, Study, Idea, etc.) -->
+  </optgroup>
+</select>
+3. Vertical Months on the Left with (0) / (3) Counts
+Instead of a horizontal row, wrap your months and your entry view in a flex layout so the months sit vertically on the left.
+
+HTML:
+
+HTML
+<div class="calendar-layout">
+  <!-- Left vertical months sidebar -->
+  <aside id="months-list" class="months-vertical"></aside>
+
+  <!-- Main right area showing entries for the selected month -->
+  <main id="month-entries" class="entries-area">
+    <!-- Your existing green card + entry detail view goes here -->
+  </main>
+</div>
+CSS:
+
+CSS
+.calendar-layout {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.months-vertical {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 120px;
+}
+
+.month-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid #222;
+  background: #0d0d0d;
+  color: #fff;
+  cursor: pointer;
+}
+
+.month-btn.active {
+  background: #55e6a5;
+  color: #000;
+  font-weight: 600;
+}
+
+.entries-area {
+  flex: 1;
+}
+JS change for rendering month labels:
+Where your code currently builds the month button text (like `${monthName} ${count}`), wrap the count in parentheses:   
+image_f12c5d.png
+
+JavaScript
+btn.innerHTML = `<span>${monthName}</span><span>(${count})</span>`;
+// Renders as: Jan (0), Dec (1), etc.
+4. Calendar Grid as a Top-Right Button + Month Popup
+Move your calendar grid out of the main page flow and trigger it from a button in the top-right header (next to the search icon and Today button).   
+image_f12c5d.png
+
+HTML (top-right header):
+
+HTML
+<button id="open-cal-popup" type="button" class="top-cal-btn">Calendar</button>
+
+<!-- Popup overlay -->
+<div id="cal-popup" class="cal-popup hidden">
+  <div class="cal-popup-content">
+    <div class="cal-popup-header">
+      <span id="cal-popup-title">December 2026</span>
+      <button id="close-cal-popup" type="button">✕</button>
+    </div>
+    <!-- Move your existing calendar grid (M T W T F S S + dates with green highlight) inside here -->
+    <div id="cal-grid-container"></div>
+  </div>
+</div>
+CSS:
+
+CSS
+.top-cal-btn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #2a2a2a;
+  background: #0d0d0d;
+  color: #fff;
+  cursor: pointer;
+}
+
+.cal-popup {
+  position: fixed;
+  top: 64px;
+  right: 20px;
+  z-index: 1000;
+}
+
+.cal-popup.hidden {
+  display: none;
+}
+
+.cal-popup-content {
+  background: #0a0a0a;
+  border: 1px solid #2a2a2a;
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+  min-width: 320px;
+}
+
+.cal-popup-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  font-weight: 600;
+  color: #fff;
+}
+JS:
+
+JavaScript
+const calPopup = document.getElementById('cal-popup');
+const openCalBtn = document.getElementById('open-cal-popup');
+const closeCalBtn = document.getElementById('close-cal-popup');
+
+openCalBtn?.addEventListener('click', () => {
+  calPopup.classList.toggle('hidden');
+  // Call your existing function that renders the grid for the currently selected month/year
+});
+
+closeCalBtn?.addEventListener('click', () => {
+  calPopup.classList.add('hidden');
+});
+
+// Close when clicking outside the popup
+document.addEventListener('click', (e) => {
+  if (!calPopup.contains(e.target) && !openCalBtn.contains(e.target)) {
+    calPopup.classList.add('hidden');
+  }
+});
+If you paste the HTML/JS of your Calendar page and sidebar, I can give you the exact edited version ready to commit straight to GitHub.
+
+AND IN SCORE ADD YEAR WISE PROGRESSING SEEING OF MONTHS RESLUT
+
+
+
+SHOW THEM IN GRAPH
+
+LIKE MONTHS GRAPH AND YEAR GRAPH
+
+LIKE I PRESS 2025 THEN IT SHOWS A GRAPH OF MONTH PERFOMANCE FOR 100
+
+LIKE WISE AND IF I PRESS OVER ALL THEN IT SHOWS YEAR WISE GRAPH
+
+
+
+LET ME ENABLE THE OVER ALL PREOGRESS IN SETTING IF I ENABLE THERE THEN SHOW THAT BUTTON IN SCORE PAGE
+
+IN THAT HABITS THIS YEAR CHANGE THAT TO HABITS THIS MONTH
+
+
+
+IN THE MONTH BY MINTH CHART GRAPH LET ME HAVE A CURSOR LINE THAT SHOWS DAY WISE RESULT
+
+You can build all of those Scores upgrades purely in the frontend using SVG (no external chart library required) plus your existing localStorage / Settings tab.
+
+Here is the plan and drop-in code for each piece:
+
+Settings toggle: Enable/disable Overall Progress (showOverallProgress), persisted in localStorage (and optionally synced to your Settings tab).
+
+Scores UI: Year buttons (2025, 2026, …) + conditional Overall button, Habits This Month label (replacing Habits This Year), and a graph container.
+
+Charts + vertical cursor line:
+
+Year selected (e.g., 2025): Month-by-month performance graph (0–100) with a hover/pointer vertical cursor line that shows the day-wise result tooltip as you move across the chart.
+
+Overall selected: Year-by-year progress graph (0–100).
+
+1. Settings: Enable / Disable Overall Progress
+Add a toggle inside your Settings panel:
+
+HTML
+<label class="setting-row">
+  <input type="checkbox" id="toggle-overall-progress">
+  <span>Show Overall Progress button in Scores</span>
+</label>
+JavaScript
+const OVERALL_KEY = 'dh_journal_show_overall_v1';
+const overallToggle = document.getElementById('toggle-overall-progress');
+const overallBtn = document.getElementById('score-overall-btn');
+
+function syncOverallButton() {
+  const enabled = localStorage.getItem(OVERALL_KEY) === 'true';
+  if (overallToggle) overallToggle.checked = enabled;
+  if (overallBtn) overallBtn.style.display = enabled ? 'inline-flex' : 'none';
+}
+
+overallToggle?.addEventListener('change', () => {
+  localStorage.setItem(OVERALL_KEY, String(overallToggle.checked));
+  syncOverallButton();
+});
+
+syncOverallButton();
+2. Scores Page: Year/Overall Controls + "Habits This Month"
+Update your Scores section markup so the Overall button is hidden until enabled in Settings, and rename the habits heading:
+
+HTML
+<section id="scores-page">
+  <div class="scores-toolbar">
+    <div id="score-year-buttons">
+      <button type="button" class="year-btn" data-year="2025">2025</button>
+      <button type="button" class="year-btn active" data-year="2026">2026</button>
+    </div>
+    <button type="button" id="score-overall-btn" style="display:none;">Overall</button>
+  </div>
+
+  <!-- Changed from "Habits This Year" -->
+  <h3 id="habits-heading">Habits This Month</h3>
+  <div id="habits-this-month"></div>
+
+  <div class="chart-card">
+    <div id="score-chart-title">2026 — Monthly Performance (0–100)</div>
+    <div id="score-chart-wrap" class="chart-wrap"></div>
+  </div>
+</section>
+3. Month-by-Month Chart (0–100) with Hover Cursor Line & Day-Wise Readout
+This SVG chart draws the 12-month curve (0–100), tracks pointer movement across the plot, snaps a vertical cursor line to the nearest day/point, and shows that day's score in a floating readout:
+
+CSS
+.chart-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 780px;
+}
+.chart-wrap svg {
+  width: 100%;
+  height: 260px;
+  display: block;
+}
+.chart-tooltip {
+  position: fixed;
+  pointer-events: none;
+  background: #111;
+  color: #fff;
+  border: 1px solid #55e6a5;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  z-index: 2000;
+  display: none;
+}
+JavaScript
+const chartWrap = document.getElementById('score-chart-wrap');
+const chartTitle = document.getElementById('score-chart-title');
+
+const tooltip = document.createElement('div');
+tooltip.className = 'chart-tooltip';
+document.body.appendChild(tooltip);
+
+/**
+ * dailyPoints: array of { date: '2025-03-14', label: 'Mar 14', score: 82 }
+ * (compute each day's 0-100 score from your entries/habits before calling)
+ */
+function renderMonthlyWithCursor(year, dailyPoints) {
+  chartTitle.textContent = `${year} — Monthly Performance (0–100)`;
+
+  const W = 760, H = 250, padL = 40, padR = 16, padT = 16, padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const clampScore = (s) => Math.max(0, Math.min(100, Number(s) || 0));
+  const coords = dailyPoints.map((d, idx) => {
+    const x = padL + (dailyPoints.length <= 1 ? 0 : (idx / (dailyPoints.length - 1)) * plotW);
+    const y = padT + plotH - (clampScore(d.score) / 100) * plotH;
+    return { ...d, x, y };
+  });
+
+  const linePath = coords.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+
+  // Month tick marks along bottom
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const monthLabels = months.map((m, i) => {
+    const x = padL + (i / 11) * plotW;
+    return `<text x="${x}" y="${H - 10}" fill="#aaa" font-size="11" text-anchor="middle">${m}</text>`;
+  }).join('');
+
+  chartWrap.innerHTML = `
+    <svg id="month-svg" viewBox="0 0 ${W} ${H}">
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#333" />
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#333" />
+      <text x="${padL - 8}" y="${padT + 4}" fill="#888" font-size="11" text-anchor="end">100</text>
+      <text x="${padL - 8}" y="${padT + plotH / 2}" fill="#888" font-size="11" text-anchor="end">50</text>
+      <text x="${padL - 8}" y="${padT + plotH}" fill="#888" font-size="11" text-anchor="end">0</text>
+      ${monthLabels}
+      <path d="${linePath}" fill="none" stroke="#55e6a5" stroke-width="2.2" />
+      <line id="cursor-line" x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}"
+            stroke="#fff" stroke-width="1" stroke-dasharray="4 3" opacity="0" />
+      <circle id="cursor-dot" cx="${padL}" cy="${padT + plotH}" r="4.5" fill="#55e6a5" opacity="0" />
+    </svg>
+  `;
+
+  const svg = document.getElementById('month-svg');
+  const cursorLine = document.getElementById('cursor-line');
+  const cursorDot = document.getElementById('cursor-dot');
+
+  svg.addEventListener('mousemove', (e) => {
+    if (!coords.length) return;
+    const rect = svg.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / rect.width) * W;
+    const clampedX = Math.max(padL, Math.min(W - padR, relX));
+
+    // Nearest day point
+    let best = coords[0];
+    let minDist = Math.abs(coords[0].x - clampedX);
+    for (const p of coords) {
+      const dist = Math.abs(p.x - clampedX);
+      if (dist < minDist) { minDist = dist; best = p; }
+    }
+
+    cursorLine.setAttribute('x1', best.x);
+    cursorLine.setAttribute('x2', best.x);
+    cursorLine.setAttribute('opacity', '0.9');
+
+    cursorDot.setAttribute('cx', best.x);
+    cursorDot.setAttribute('cy', best.y);
+    cursorDot.setAttribute('opacity', '1');
+
+    tooltip.style.display = 'block';
+    tooltip.style.left = `${e.clientX + 12}px`;
+    tooltip.style.top = `${e.clientY - 28}px`;
+    tooltip.textContent = `${best.label}: ${clampScore(best.score)} / 100`;
+  });
+
+  svg.addEventListener('mouseleave', () => {
+    cursorLine.setAttribute('opacity', '0');
+    cursorDot.setAttribute('opacity', '0');
+    tooltip.style.display = 'none';
+  });
+}
+4. Overall Year-by-Year Graph (0–100)
+When the user clicks Overall (after enabling it in Settings), render a bar/line chart across years:
+
+JavaScript
+/**
+ * yearlyPoints: array of { year: '2024', avgScore: 71 }
+ */
+function renderOverallYearly(yearlyPoints) {
+  chartTitle.textContent = 'Overall — Year-by-Year Performance (0–100)';
+  const W = 760, H = 250, padL = 44, padR = 16, padT = 16, padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const barW = Math.max(28, Math.min(72, (plotW / Math.max(1, yearlyPoints.length)) * 0.55));
+
+  const bars = yearlyPoints.map((y, i) => {
+    const score = Math.max(0, Math.min(100, Number(y.avgScore) || 0));
+    const x = padL + ((i + 0.5) / Math.max(1, yearlyPoints.length)) * plotW - barW / 2;
+    const h = (score / 100) * plotH;
+    const yTop = padT + plotH - h;
+    return `
+      <rect x="${x}" y="${yTop}" width="${barW}" height="${h}" rx="6" fill="#55e6a5" />
+      <text x="${x + barW / 2}" y="${yTop - 6}" fill="#fff" font-size="11" text-anchor="middle">${score}</text>
+      <text x="${x + barW / 2}" y="${H - 10}" fill="#aaa" font-size="11" text-anchor="middle">${y.year}</text>
+    `;
+  }).join('');
+
+  chartWrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}">
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#333" />
+      ${bars}
+    </svg>
+  `;
+}
+Wire the Buttons Together
+Clicking a year button (2025, 2026, …) builds that year's dailyPoints array from your entries/habits and calls renderMonthlyWithCursor(year, dailyPoints).
+
+Clicking Overall computes each year's average (0–100) and calls renderOverallYearly(yearlyPoints).
+
+For Habits This Month, filter your habit completion records to YYYY-MM matching the currently selected month instead of the full year.
+
+GIVE ALL IN SET OF CODES
+
+Here is the complete set of drop-in code blocks grouped by file (HTML, CSS, and JS) covering:
+
+Custom logo upload/remove in Settings (localStorage) + Overall Progress toggle.
+
+Sidebar without Happy / Sad.
+
+Calendar filters with Life / Knowledge groups, vertical months with (0) / (3) counts, and top-right Calendar popup button.
+
+Scores with year buttons, conditional Overall button, Habits This Month, monthly SVG chart (0–100) with hover cursor line & day-wise tooltip, and overall year-by-year SVG chart.
+
+1. HTML (index.html)
+HTML
+<!-- Top Header -->
+<header class="app-header">
+  <div class="header-left">
+    <button id="menu-toggle" type="button">☰</button>
+    <!-- Custom logo slot (replaces hardcoded DH logo) -->
+    <img id="app-logo" alt="App logo" style="display:none; width:36px; height:36px; border-radius:8px; object-fit:cover;">
+    <h1 id="page-title">Calendar</h1>
+  </div>
+
+  <div class="header-right">
+    <button id="open-cal-popup" type="button" class="top-cal-btn">Calendar</button>
+    <button id="open-search" type="button">🔍</button>
+    <button id="go-today" type="button">Today</button>
+  </div>
+</header>
+
+<!-- Calendar Popup (triggered by top-right Calendar button) -->
+<div id="cal-popup" class="cal-popup hidden">
+  <div class="cal-popup-content">
+    <div class="cal-popup-header">
+      <span id="cal-popup-title">December 2026</span>
+      <button id="close-cal-popup" type="button">✕</button>
+    </div>
+    <div id="cal-grid-container"></div>
+  </div>
+</div>
+
+<!-- Sidebar (Happy & Sad removed) -->
+<aside id="sidebar" class="sidebar">
+  <nav class="nav-list">
+    <button type="button" class="nav-btn" data-view="today">Today</button>
+    <button type="button" class="nav-btn" data-view="calendar">Calendar</button>
+    <button type="button" class="nav-btn" data-view="search">Search</button>
+    <button type="button" class="nav-btn" data-view="scores">Scores</button>
+    <button type="button" class="nav-btn" data-view="settings">Settings</button>
+  </nav>
+</aside>
+
+<!-- Calendar View -->
+<section id="calendar-page" class="page">
+  <div class="calendar-filters">
+    <select id="year-filter">
+      <option value="2026">2026</option>
+      <option value="2025">2025</option>
+    </select>
+
+    <!-- First "All" kept as-is -->
+    <select id="scope-filter">
+      <option value="all">All</option>
+    </select>
+
+    <!-- Second dropdown split into Life & Knowledge -->
+    <select id="category-filter">
+      <option value="all">All</option>
+      <optgroup label="Life">
+        <option value="Normal">Normal</option>
+        <option value="Special">Special</option>
+        <option value="Happy">Happy</option>
+        <option value="Extraordinary">Extraordinary</option>
+        <option value="Sad">Sad</option>
+      </optgroup>
+      <optgroup label="Knowledge">
+        <!-- Add your remaining categories here -->
+      </optgroup>
+    </select>
+  </div>
+
+  <div class="calendar-layout">
+    <aside id="months-list" class="months-vertical"></aside>
+    <main id="month-entries" class="entries-area"></main>
+  </div>
+</section>
+
+<!-- Scores View -->
+<section id="scores-page" class="page">
+  <div class="scores-toolbar">
+    <div id="score-year-buttons">
+      <button type="button" class="year-btn" data-year="2025">2025</button>
+      <button type="button" class="year-btn active" data-year="2026">2026</button>
+    </div>
+    <button type="button" id="score-overall-btn" style="display:none;">Overall</button>
+  </div>
+
+  <h3 id="habits-heading">Habits This Month</h3>
+  <div id="habits-this-month"></div>
+
+  <div class="chart-card">
+    <div id="score-chart-title">2026 — Monthly Performance (0–100)</div>
+    <div id="score-chart-wrap" class="chart-wrap"></div>
+  </div>
+</section>
+
+<!-- Settings View -->
+<section id="settings-page" class="page">
+  <div id="logo-settings" class="setting-row">
+    <label for="logo-input">Custom logo</label>
+    <input type="file" id="logo-input" accept="image/*">
+    <button type="button" id="logo-remove">Remove logo</button>
+  </div>
+
+  <label class="setting-row">
+    <input type="checkbox" id="toggle-overall-progress">
+    <span>Show Overall Progress button in Scores</span>
+  </label>
+</section>
+2. CSS (styles.css)
+CSS
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 16px;
+}
+.header-left, .header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.top-cal-btn, .year-btn, .nav-btn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #2a2a2a;
+  background: #0d0d0d;
+  color: #fff;
+  cursor: pointer;
+}
+.year-btn.active, .nav-btn.active, .month-btn.active {
+  background: #55e6a5;
+  color: #000;
+  font-weight: 600;
+}
+
+/* Calendar filters & vertical months */
+.calendar-filters, .scores-toolbar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.calendar-layout {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.months-vertical {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 130px;
+}
+.month-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid #222;
+  background: #0d0d0d;
+  color: #fff;
+  cursor: pointer;
+}
+.entries-area {
+  flex: 1;
+}
+
+/* Top-right Calendar popup */
+.cal-popup {
+  position: fixed;
+  top: 64px;
+  right: 20px;
+  z-index: 1000;
+}
+.cal-popup.hidden {
+  display: none;
+}
+.cal-popup-content {
+  background: #0a0a0a;
+  border: 1px solid #2a2a2a;
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+  min-width: 320px;
+}
+.cal-popup-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  font-weight: 600;
+  color: #fff;
+}
+
+/* Scores charts & cursor tooltip */
+.chart-card {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid #222;
+  border-radius: 12px;
+  background: #0a0a0a;
+}
+.chart-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 780px;
+}
+.chart-wrap svg {
+  width: 100%;
+  height: 250px;
+  display: block;
+}
+.chart-tooltip {
+  position: fixed;
+  pointer-events: none;
+  background: #111;
+  color: #fff;
+  border: 1px solid #55e6a5;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  z-index: 2000;
+  display: none;
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+3. JavaScript (app.js)
+JavaScript
+const LOGO_KEY = 'dh_journal_custom_logo_v1';
+const OVERALL_KEY = 'dh_journal_show_overall_v1';
+
+// --- 1. Custom Logo (localStorage, 128x128) ---
+const logoImg = document.getElementById('app-logo');
+const logoInput = document.getElementById('logo-input');
+const logoRemove = document.getElementById('logo-remove');
+
+function renderLogo(dataUrl) {
+  if (!logoImg) return;
+  if (dataUrl) {
+    logoImg.src = dataUrl;
+    logoImg.style.display = 'inline-block';
+  } else {
+    logoImg.removeAttribute('src');
+    logoImg.style.display = 'none';
+  }
+}
+renderLogo(localStorage.getItem(LOGO_KEY));
+
+logoInput?.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const side = Math.min(bitmap.width, bitmap.height);
+  ctx.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 128, 128);
+  const dataUrl = canvas.toDataURL('image/png');
+  localStorage.setItem(LOGO_KEY, dataUrl);
+  renderLogo(dataUrl);
+});
+
+logoRemove?.addEventListener('click', () => {
+  localStorage.removeItem(LOGO_KEY);
+  if (logoInput) logoInput.value = '';
+  renderLogo(null);
+});
+
+// --- 2. Calendar Popup Toggle ---
+const calPopup = document.getElementById('cal-popup');
+const openCalBtn = document.getElementById('open-cal-popup');
+const closeCalBtn = document.getElementById('close-cal-popup');
+
+openCalBtn?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  calPopup?.classList.toggle('hidden');
+});
+closeCalBtn?.addEventListener('click', () => calPopup?.classList.add('hidden'));
+document.addEventListener('click', (e) => {
+  if (calPopup && !calPopup.contains(e.target) && e.target !== openCalBtn) {
+    calPopup.classList.add('hidden');
+  }
+});
+
+// --- 3. Vertical Months Renderer with (0) / (3) ---
+const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function renderVerticalMonths(countsByMonth, activeMonth, onSelect) {
+  const container = document.getElementById('months-list');
+  if (!container) return;
+  container.innerHTML = '';
+  MONTH_NAMES.forEach((name, idx) => {
+    const count = countsByMonth[idx] || 0;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `month-btn${idx === activeMonth ? ' active' : ''}`;
+    btn.innerHTML = `<span>${name}</span><span>(${count})</span>`;
+    btn.addEventListener('click', () => onSelect(idx));
+    container.appendChild(btn);
+  });
+}
+
+// --- 4. Settings Toggle for Overall Progress ---
+const overallToggle = document.getElementById('toggle-overall-progress');
+const overallBtn = document.getElementById('score-overall-btn');
+
+function syncOverallButton() {
+  const enabled = localStorage.getItem(OVERALL_KEY) === 'true';
+  if (overallToggle) overallToggle.checked = enabled;
+  if (overallBtn) overallBtn.style.display = enabled ? 'inline-flex' : 'none';
+}
+overallToggle?.addEventListener('change', () => {
+  localStorage.setItem(OVERALL_KEY, String(overallToggle.checked));
+  syncOverallButton();
+});
+syncOverallButton();
+
+// --- 5. Scores Charts (Monthly with Cursor Line + Overall Yearly) ---
+const chartWrap = document.getElementById('score-chart-wrap');
+const chartTitle = document.getElementById('score-chart-title');
+const tooltip = document.createElement('div');
+tooltip.className = 'chart-tooltip';
+document.body.appendChild(tooltip);
+
+function renderMonthlyWithCursor(year, dailyPoints) {
+  if (!chartWrap || !chartTitle) return;
+  chartTitle.textContent = `${year} — Monthly Performance (0–100)`;
+
+  const W = 760, H = 250, padL = 40, padR = 16, padT = 16, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const clamp = (s) => Math.max(0, Math.min(100, Number(s) || 0));
+
+  const coords = dailyPoints.map((d, idx) => ({
+    ...d,
+    x: padL + (dailyPoints.length <= 1 ? 0 : (idx / (dailyPoints.length - 1)) * plotW),
+    y: padT + plotH - (clamp(d.score) / 100) * plotH
+  }));
+
+  const linePath = coords.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const monthLabels = MONTH_NAMES.map((m, i) => {
+    const x = padL + (i / 11) * plotW;
+    return `<text x="${x}" y="${H - 10}" fill="#aaa" font-size="11" text-anchor="middle">${m}</text>`;
+  }).join('');
+
+  chartWrap.innerHTML = `
+    <svg id="month-svg" viewBox="0 0 ${W} ${H}">
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#333" />
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#333" />
+      <text x="${padL - 8}" y="${padT + 4}" fill="#888" font-size="11" text-anchor="end">100</text>
+      <text x="${padL - 8}" y="${padT + plotH / 2}" fill="#888" font-size="11" text-anchor="end">50</text>
+      <text x="${padL - 8}" y="${padT + plotH}" fill="#888" font-size="11" text-anchor="end">0</text>
+      ${monthLabels}
+      <path d="${linePath}" fill="none" stroke="#55e6a5" stroke-width="2.2" />
+      <line id="cursor-line" x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#fff" stroke-width="1" stroke-dasharray="4 3" opacity="0" />
+      <circle id="cursor-dot" cx="${padL}" cy="${padT + plotH}" r="4.5" fill="#55e6a5" opacity="0" />
+    </svg>
+  `;
+
+  const svg = document.getElementById('month-svg');
+  const cursorLine = document.getElementById('cursor-line');
+  const cursorDot = document.getElementById('cursor-dot');
+
+  svg?.addEventListener('mousemove', (e) => {
+    if (!coords.length) return;
+    const rect = svg.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / rect.width) * W;
+    const targetX = Math.max(padL, Math.min(W - padR, relX));
+    const best = coords.reduce((a, b) => (Math.abs(b.x - targetX) < Math.abs(a.x - targetX) ? b : a));
+
+    cursorLine.setAttribute('x1', best.x);
+    cursorLine.setAttribute('x2', best.x);
+    cursorLine.setAttribute('opacity', '0.9');
+    cursorDot.setAttribute('cx', best.x);
+    cursorDot.setAttribute('cy', best.y);
+    cursorDot.setAttribute('opacity', '1');
+
+    tooltip.style.display = 'block';
+    tooltip.style.left = `${e.clientX + 12}px`;
+    tooltip.style.top = `${e.clientY - 28}px`;
+    tooltip.textContent = `${best.label}: ${clamp(best.score)} / 100`;
+  });
+
+  svg?.addEventListener('mouseleave', () => {
+    cursorLine.setAttribute('opacity', '0');
+    cursorDot.setAttribute('opacity', '0');
+    tooltip.style.display = 'none';
+  });
+}
+
+function renderOverallYearly(yearlyPoints) {
+  if (!chartWrap || !chartTitle) return;
+  chartTitle.textContent = 'Overall — Year-by-Year Performance (0–100)';
+  const W = 760, H = 250, padL = 44, padR = 16, padT = 16, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const barW = Math.max(28, Math.min(72, (plotW / Math.max(1, yearlyPoints.length)) * 0.55));
+
+  const bars = yearlyPoints.map((y, i) => {
+    const score = Math.max(0, Math.min(100, Number(y.avgScore) || 0));
+    const x = padL + ((i + 0.5) / Math.max(1, yearlyPoints.length)) * plotW - barW / 2;
+    const h = (score / 100) * plotH;
+    const yTop = padT + plotH - h;
+    return `
+      <rect x="${x}" y="${yTop}" width="${barW}" height="${h}" rx="6" fill="#55e6a5" />
+      <text x="${x + barW / 2}" y="${yTop - 6}" fill="#fff" font-size="11" text-anchor="middle">${score}</text>
+      <text x="${x + barW / 2}" y="${H - 10}" fill="#aaa" font-size="11" text-anchor="middle">${y.year}</text>
+    `;
+  }).join('');
+
+  chartWrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}">
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#333" />
+      ${bars}
+    </svg>
+  `;
+}
+
+document.querySelectorAll('.year-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.year-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const year = btn.dataset.year;
+    // Replace with your real entries/habits calculation for `year`
+    renderMonthlyWithCursor(year, []);
+  });
+});
+
+overallBtn?.addEventListener('click', () => {
+  document.querySelectorAll('.year-btn').forEach((b) => b.classList.remove('active'));
+  // Replace with your real per-year average calculation
+  renderOverallYearly([]);
+});
+vertical months with (0) / (3) WHAT IS THIS
+
+It is the month selector on your Calendar page, changed from a horizontal row into a vertical column on the left with the entry count in parentheses.
+
+In your screenshot, the months currently sit side-by-side across the top as Jan 0, Feb 0, …, Dec 1. "Vertical months with (0) / (3)" just means stacking them top-to-bottom on the left side and formatting the counts in parentheses so they read like a tally instead of a day number:   
+image_f12c5d.png
+
+Plaintext
+Jan  (0)
+Feb  (0)
+Mar  (3)
+...
+Dec  (1)
+Vertical: Stacked in a column on the left of the entries area instead of stretched horizontally across the top.
+
+(0) / (3): The number of journal entries in that month for the selected year and filters, wrapped in () so it is clearly a count rather than a date.
+
+NOW WHAT TO DO WITH EACH CODE WHERE TO UPLOAD AND O THINGS
+
+Those three blocks (HTML, CSS, and JS) are frontend code for your GitHub repository (dh-journal), not for Google Apps Script. Your Google Sheet backend stays untouched.
+
+Where Each Code Goes
+Code Block	Where It Goes	What It Does
+1. HTML	Inside your repo's index.html	Replaces/updates the header logo slot, Calendar popup, sidebar links, Calendar filters, Scores controls, and Settings toggles
+2. CSS	Your stylesheet file (e.g., styles.css, or inside <style> in index.html)	Styles the vertical month column, popup card, active green states, and chart tooltip
+3. JS	Your script file (e.g., app.js, or inside <script> in index.html)	Handles custom logo upload/removal, popup toggle, (0)/(3) month labels, Overall toggle, and SVG graphs
+How to Upload to GitHub (Browser Method)
+Open your dh-journal repository on GitHub.
+
+Check which files are in the root folder:
+
+If you have a single index.html with <style> and <script> inside it, open index.html → click the pencil icon (Edit) → merge the HTML, CSS, and JS into their matching sections.
+
+If you have separate index.html, styles.css, and app.js files, edit each one (or click Add file → Upload files if a file doesn't exist yet, making sure index.html links to it with <link rel="stylesheet" href="styles.css"> and <script src="app.js" defer></script>).
+
+Scroll down, enter a commit message (e.g., Update calendar layout, scores charts, and logo settings), and click Commit changes.
+
+One Important Catch Before You Publish
+The JS block above contains placeholder data hooks (renderMonthlyWithCursor(year, []) and renderOverallYearly([])), and the HTML uses skeleton IDs/classes. If you paste it blindly over your existing index.html, you can accidentally wipe out your working Google Sheet sync logic, entry editor, or search view.
+
+Safer order:
+
+Back up first: Download or copy your current index.html (and any CSS/JS files) to a local folder before editing.
+
+Match IDs/data first: Connect renderVerticalMonths to your real monthly entry counts, pass your real daily 0–100 scores into renderMonthlyWithCursor, and pass yearly averages into renderOverallYearly.
+
+Verify live: Wait 1–2 minutes for GitHub Pages to rebuild, open [https://dashhock.github.io/dh-journal](https://dashhock.github.io/dh-journal) in an incognito/hard-refreshed tab (Ctrl+Shift+R / Cmd+Shift+R), and check DevTools Console (F12) for any red errors.
+
+Your repo only has index.html (plus icon-192.png, icon-512.png, manifest.webmanifest, and sw.js)—there are no separate styles.css or app.js files. That means your CSS and JS are already inside index.html, so everything goes into that one file.   
+image_fb9928.jpg
+
+Exact Steps to Edit index.html
+Click index.html in the file list.   
+image_fb9928.jpg
+
+Click the pencil icon (Edit this file) at the top-right of the code viewer.
+
+Back it up first: Copy everything into a local text file or note on your phone/PC so you can restore it if anything breaks.
+
+Put each part of the code in its matching spot inside index.html:
+
+CSS → inside <style> ... </style>
+
+HTML → inside <body> ... </body>
+
+JS → inside <script> ... </script> (near the bottom of <body>)
+
+Scroll down, type a commit message, and click Commit changes.
+
+One Extra Thing Because of sw.js
+You have a service worker (sw.js), which caches old versions of your site in the browser. After committing:   
+image_fb9928.jpg
+
+Wait 1–2 minutes for github-pages to finish deploying (shown on the right sidebar).   
+image_fb9928.jpg
+
+Open [https://dashhock.github.io/dh-journal](https://dashhock.github.io/dh-journal) in an Incognito/Private window first so you don't see stale cached files.
+
+If your normal browser still shows the old UI, open DevTools (F12) → Application → Service Workers → Unregister (or Clear site data), then reload.
+
+If you paste the index.html code (or the sections for the sidebar, calendar, scores, and settings), I can merge the edits directly into your file so you don't have to guess where to splice them.
+
+THIS WAS THE CODE INSIDE IT
+
+NOW REPLACE THE THING AND GIVE
+
+Your updated HTML file is ready
+
+HTML icon
+index
+ HTML 
+I updated your exact index.html while keeping your existing Google Sheet sync, IndexedDB storage, camera/photo upload, Notion CSV import, and search logic intact.   
+index.html
+
+What Was Changed
+Custom Logo (no hardcoded DH logo): Removed the embedded DH logo from the header and sidebar, and added a Branding card in Settings to upload/remove a custom logo (auto-resized to 128×128 and saved in localStorage).
+
+Sidebar: Removed Happy and Sad from the navigation menu.
+
+Calendar Page:
+
+Split the second dropdown into Life (Normal, Special, Happy, Extraordinary, Sad) and Knowledge (LC categories) while keeping the first All dropdown.
+
+Moved months to a vertical column on the left with counts in parentheses, e.g. Jan (0), Dec (1).
+
+Moved the month calendar grid into a top-right Calendar button that opens a popup for the selected month (with green highlights for days that have entries).
+
+Scores Page:
+
+Added year buttons (e.g., 2025, 2026, …) that render a month-by-month SVG graph (0–100) with a hover vertical cursor line showing day-wise results.
+
+Added a Show Overall progress button in Scores toggle in Settings (localStorage); when enabled, the Overall button appears in Scores and shows a year-by-year bar graph (0–100).
+
+Changed Habits this year to Habits this month (calculated from the current month's entries).
+
+
+index.html
+How to Replace It in GitHub
+Download the generated index.html above.
+
+Open your dh-journal repo on GitHub → click index.html → click the pencil icon (or use Add file → Upload files to replace index.html).   
+image_fb9928.jpg
+
+Commit the change and wait 1–2 minutes for github-pages to finish deploying.   
+image_fb9928.jpg
+
+Because your repo uses sw.js, open the site in an Incognito/Private window or unregister the Service Worker in DevTools (F12 → Application → Service Workers) to see the updated version right away.   
+image_fb9928.jpg
+
+SHOULD I COPPY EVERY THING IN THE HTML ANDPAST IT THERE
+
+Yes — you should replace the entire old index.html with the new code, not paste it at the bottom.
+
+How to do it cleanly in GitHub
+Open your dh-journal repository and click index.html.
+
+Click the pencil icon (Edit this file) at the top right.
+
+Press Ctrl + A (Windows) or Cmd + A (Mac) to select all the old code, then press Backspace / Delete.
+
+Copy everything from the new index.html (<!doctype html> down to </html>) and paste it in (Ctrl + V / Cmd + V).   
+index.html
+
+Scroll down, type a short commit message (like Update UI, calendar, scores, and branding), and click Commit changes.
+
+After committing
+Wait 1–2 minutes for GitHub Pages to finish deploying.
+
+Open [https://dashhock.github.io/dh-journal](https://dashhock.github.io/dh-journal) in an Incognito/Private window first (so your browser doesn't show the old cached version from sw.js).
+
+
+
+
+
+
+Gemini is AI and can make mistakes.
+
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DH Journal</title>
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#000000">
@@ -8,11 +1552,12 @@ button,input,select,textarea{font:inherit;color:inherit;background:var(--card);b
 button{cursor:pointer}.on{background:var(--mint);color:#00130c;border-color:var(--mint);font-weight:600}
 :focus-visible{outline:2px solid var(--mint)}
 .sw{display:flex;gap:8px;justify-content:center;padding:10px}
-#app{container-type:inline-size;position:relative;max-width:1100px;margin:auto;height:760px;overflow:hidden;transform:translateZ(0)}
+#app{container-type:inline-size;position:relative;max-width:1100px;margin:auto;height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow:hidden;transform:translateZ(0);border:0;border-radius:0}
 #app.ph{max-width:390px;border:9px solid #2a302e;border-radius:44px}
 #scroll{height:100%;overflow:auto;padding:0 18px 90px}
-header{position:sticky;top:0;z-index:2;background:#000;display:flex;align-items:center;gap:10px;padding:12px 0}
-header img{height:40px}header b{flex:1;font:600 20px Georgia,serif}
+header{position:sticky;top:0;z-index:2;background:#000;display:flex;align-items:center;gap:5px;padding:12px 0}
+header img{height:36px;width:36px;object-fit:cover;border-radius:8px}header b{flex:1;font:600 20px Georgia,serif}
+header button{padding:6px 8px;white-space:nowrap}
 nav{position:fixed;top:0;bottom:0;left:0;width:220px;background:var(--card);border-right:1px solid var(--line);padding:20px 12px;z-index:5;display:flex;flex-direction:column;gap:8px;transform:translateX(-101%);transition:.2s;visibility:hidden}
 nav.open{transform:none;visibility:visible}nav button{text-align:left}
 #shade{position:fixed;inset:0;background:#000a;z-index:4;display:none}
@@ -26,23 +1571,37 @@ h3{margin:0 0 8px;font:600 17px Georgia,serif}.two{display:grid;gap:12px}
 .row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}
 input.w,textarea{width:100%}textarea{min-height:170px}
 .fab{position:absolute;right:18px;bottom:18px;z-index:3}
-.months{display:grid;grid-template-columns:repeat(auto-fill,minmax(75px,1fr));gap:6px}
+.cal-layout{display:grid;grid-template-columns:118px 1fr;gap:12px;align-items:start;margin-top:8px}
+.months-v{display:flex;flex-direction:column;gap:6px}
+.months-v button{display:flex;justify-content:space-between;align-items:center;width:100%;padding:8px 10px}
 .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}.cal button{padding:6px 0}.cal small{color:var(--mut)}
 .has{border-color:var(--mint);color:var(--mint)}
+.cal-pop{position:fixed;top:64px;right:18px;z-index:8;width:min(340px,calc(100vw - 36px));background:#050505;border:1px solid var(--line);border-radius:16px;padding:14px;box-shadow:0 16px 40px #000d}
+.cal-pop-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
 .list{display:grid;grid-template-columns:110px 1fr;gap:10px}.list button{display:block;width:100%;text-align:left;margin-bottom:6px}
 .thumb{width:72px;height:72px;object-fit:cover;border-radius:10px}
 .bar{display:grid;grid-template-columns:110px 1fr 44px;gap:8px;align-items:center;margin:6px 0}.bar span{height:8px;border-radius:8px;background:var(--line);overflow:hidden}.bar u{display:block;height:100%;background:var(--mint)}
+.chart-wrap{position:relative;width:100%}.chart-wrap svg{width:100%;height:240px;display:block}
+.tip{position:fixed;pointer-events:none;background:#111;color:var(--tx);border:1px solid var(--mint);border-radius:8px;padding:5px 9px;font-size:12px;z-index:20;display:none}
 p{white-space:pre-wrap;overflow-wrap:anywhere}.m{color:var(--mut)}
-header{gap:5px!important}header button{padding:6px 8px;white-space:nowrap}#cam{position:absolute;inset:0;z-index:9;background:#000;display:flex;flex-direction:column;gap:10px;padding:16px;justify-content:center}#cam video{max-width:100%;max-height:70%}.tag{font-size:11px;opacity:.8}.tag span{display:inline-block;border:1px solid;border-radius:4px;padding:0 5px;margin-right:5px;font-weight:700}.item{display:block;width:100%;text-align:left;margin-bottom:6px}.f>*{width:100%;margin-bottom:8px}.f textarea{min-height:90px}#app{max-width:1100px;height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));border:0;border-radius:0}</style></head><body>
-<div id="app"><div id="scroll"><header><button id="menu" aria-label="Menu">☰</button><img src="data:image/webp;base64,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" alt="DH"><b id="title"></b><button id="find" aria-label="Search">🔍</button><span id="top"></span></header><main id="main"></main></div>
-<div id="shade"></div><nav id="nav"></nav><button class="fab on" id="fab"></button></div>
+#cam{position:absolute;inset:0;z-index:9;background:#000;display:flex;flex-direction:column;gap:10px;padding:16px;justify-content:center}#cam video{max-width:100%;max-height:70%}
+.tag{font-size:11px;opacity:.8}.tag span{display:inline-block;border:1px solid;border-radius:4px;padding:0 5px;margin-right:5px;font-weight:700}
+.item{display:block;width:100%;text-align:left;margin-bottom:6px}.f>*{width:100%;margin-bottom:8px}.f textarea{min-height:90px}
+.setting-check{display:flex;gap:8px;align-items:center;cursor:pointer}
+</style></head><body>
+<div id="app"><div id="scroll"><header><button id="menu" aria-label="Menu">☰</button><img id="logo" alt="Logo" style="display:none"><b id="title"></b><button id="find" aria-label="Search">🔍</button><span id="top"></span></header><main id="main"></main></div>
+<div id="shade"></div><nav id="nav"></nav><div id="calPop" class="cal-pop" style="display:none"></div><div id="tip" class="tip"></div><button class="fab on" id="fab"></button></div>
 <script>
 const $=s=>document.querySelector(s),C=['Normal','Special','Happy','Extraordinary','Sad'],MN='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+const LOGO_KEY='dh_journal_custom_logo_v1',OVERALL_KEY='dh_journal_show_overall_v1';
 const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const nice=k=>new Date(k+'T00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
 const now=new Date(),today=iso(now);
-let habits=['Wake up early','Eat healthy','Exercise','Meditation','Read 10 pages','Plan tomorrow'],LC=['Life style','Business','Agriculture','Health'],E={},N=[],L=[],V={},page='today',day=today,yr=now.getFullYear(),mo=now.getMonth(),kind='All',cat='All',sel='',ed='',uid=0;
+let habits=['Wake up early','Eat healthy','Exercise','Meditation','Read 10 pages','Plan tomorrow'],LC=['Life style','Business','Agriculture','Health'],E={},N=[],L=[],V={},page='today',day=today,yr=now.getFullYear(),mo=now.getMonth(),kind='All',cat='All',sel='',ed='',uid=0,scoreMode=String(now.getFullYear()),calPopOpen=false;
+const getLogo=()=>{try{return localStorage.getItem(LOGO_KEY)||''}catch{return ''}};
+const showOverall=()=>{try{return localStorage.getItem(OVERALL_KEY)==='true'}catch{return false}};
+function applyLogo(){const src=getLogo(),el=$('#logo');if(el){if(src){el.src=src;el.style.display='block'}else{el.removeAttribute('src');el.style.display='none'}}}
 function addLearn(r){const d=new Date(r.Date),t=(r.Title||'').trim();if(isNaN(d)||L.some(l=>l.t==t&&l.d==iso(d)))return 0;const c=(r.Category||'').trim(),f=LC.find(x=>x.toLowerCase()==c.toLowerCase());if(c&&!f)LC.push(c);L.push({id:'l'+[...iso(d)+t].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7),d:iso(d),t,c:f||c,x:r.Content||'',src:r.Source||'',key:r['Key Takeaways']||'',next:r['Follow-up Actions']||'',r:+r.Importance||3});return 1}
 const get=k=>E[k]||{t:'',c:'Normal',x:'',r:3,done:[],n:habits.length,p:[]},edit=k=>E[k]||(E[k]=get(k));
 const all=()=>[...Object.entries(E).map(([d,e])=>({...e,id:'d'+d,d,k:'Diary'})),...N.map(n=>({...n,k:'Notes',t:n.x.slice(0,40),c:''})),...L.map(l=>({...l,k:'Learn'}))];
@@ -51,6 +1610,7 @@ const avg=f=>{const a=Object.keys(E).filter(f).map(k=>pct(E[k]));return a.length
 const ring=(p,l)=>`<div><div class="ring" style="--p:${p}"><i>${p}%</i></div>${l}</div>`;
 function rings(){const w=new Date(now);w.setDate(w.getDate()-((w.getDay()+6)%7));return `<div class="card rings">${ring(pct(get(today)),'Today')+ring(avg(k=>k>=iso(w)&&k<=today),'This week')+ring(avg(k=>k.startsWith(today.slice(0,7))),'This month')}</div>`}
 const opt=(a,v)=>a.map(o=>`<option ${o==v?'selected':''}>${esc(o)}</option>`).join('');
+const catOpt=v=>`<option value="All" ${v=='All'?'selected':''}>All</option><optgroup label="Life">${opt(C,v)}</optgroup><optgroup label="Knowledge">${opt(LC,v)}</optgroup>`;
 const row=i=>`<button class="item ${i.id==sel?'on':''}" data-s="${i.id}"><small class="tag"><span>${i.k[0]}</span>${esc((i.c||'').toLowerCase())}</small><br><b>${esc(i.t||i.c)}</b><br><small>${nice(i.d)}</small></button>`;
 function detail(i){if(!i)return '';const link=u=>/^https?:\/\//.test(u)?`<a style="color:var(--mint)" href="${esc(u)}" target="_blank" rel="noopener">${esc(u.slice(0,40))}</a>`:esc(u);
 return `<h3>${esc(i.t||nice(i.d))}</h3><span class="m">${nice(i.d)}, ${i.k}${i.c?', '+esc(i.c):''}${i.r?', '+i.r+'/5':''}</span><p>${esc(i.x)}</p>${i.src?'<p>Source: '+link(i.src)+'</p>':''}${i.key?'<p>Takeaway: '+esc(i.key)+'</p>':''}${i.next?'<p>Follow-up: '+esc(i.next)+'</p>':''}${(i.p||[]).map(u=>`<img class="thumb" src="${img(u)}" alt="Photo">`).join('')}<div class="row"><button data-e="${i.id}">Edit</button></div>`}
@@ -61,11 +1621,15 @@ return `<div class="row"><input type="date" id="date" value="${day}"><span class
 <div class="row">How good? ${[1,2,3,4,5].map(n=>`<button data-r="${n}" class="${n==e.r?'on':''}">${n}</button>`).join('')}</div><div id="pk-d">${pics('d')}</div></section></div>
 <section class="card" id="notes"><h3>Notes</h3><div class="row"><input id="nt" style="flex:1;min-width:0" placeholder="Name, number, thing to look up"><button id="addn">Add note</button></div>${N.slice().reverse().map(n=>`<div class="row"><span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(n.x)}<br><small class="m">${nice(n.d)}</small></span><button data-x="${n.id}" aria-label="Delete note">✕</button></div>`).join('')}</section>
 <section class="card f" id="learn"><h3>${ed?'Edit learning':'Learn'}</h3><input id="lt" placeholder="Topic" value="${esc(l.t)}"><select id="lc" aria-label="Category">${opt(LC,l.c)}</select><textarea id="lx" placeholder="What did you learn?">${esc(l.x)}</textarea><input id="ls" placeholder="Source link" value="${esc(l.src)}"><input id="lk" placeholder="Key takeaway" value="${esc(l.key)}"><input id="ln" placeholder="Follow-up action" value="${esc(l.next)}"><label>Importance <select id="lr">${opt([1,2,3,4,5],l.r)}</select></label><div id="pk-l">${pics('l')}</div><button id="addl" class="on">Save learning</button></section>`}
+function calGridHTML(){const list=all().filter(i=>i.d.startsWith(yr+'-')&&(kind=='All'||i.k==kind)&&(cat=='All'||i.c==cat)),days=new Set(list.filter(i=>+i.d.slice(5,7)==mo+1).map(i=>i.d));
+let g='MTWTFSS'.split('').map(d=>`<small>${d}</small>`).join('')+'<span></span>'.repeat((new Date(yr,mo,1).getDay()+6)%7);
+for(let d=1;d<=new Date(yr,mo+1,0).getDate();d++){const k=iso(new Date(yr,mo,d));g+=`<button data-d="${k}" class="${days.has(k)?'has':''}">${d}</button>`}
+return `<div class="cal-pop-head"><b>${MN[mo]} ${yr}</b><button id="closeCalPop" aria-label="Close">✕</button></div><div class="cal">${g}</div>`}
+function renderCalPop(){const p=$('#calPop');if(!p)return;if(page=='cal'&&calPopOpen){p.innerHTML=calGridHTML();p.style.display='block'}else{p.style.display='none'}}
 function calPage(){const list=all().filter(i=>i.d.startsWith(yr+'-')&&(kind=='All'||i.k==kind)&&(cat=='All'||i.c==cat)).sort((a,b)=>a.d<b.d?-1:1);
 const inM=m=>list.filter(i=>+i.d.slice(5,7)==m+1),days=m=>new Set(inM(m).map(i=>i.d)),items=inM(mo);if(!items.some(i=>i.id==sel))sel=items.length?items[items.length-1].id:'';
-let g='MTWTFSS'.split('').map(d=>`<small>${d}</small>`).join('')+'<span></span>'.repeat((new Date(yr,mo,1).getDay()+6)%7);for(let d=1;d<=new Date(yr,mo+1,0).getDate();d++){const k=iso(new Date(yr,mo,d));g+=`<button data-d="${k}" class="${days(mo).has(k)?'has':''}">${d}</button>`}
-return `<div class="row"><select id="yr" aria-label="Year">${opt([...new Set([now.getFullYear(),...all().map(i=>+i.d.slice(0,4))])].sort(),yr)}</select><select id="kd" aria-label="Type">${opt(['All','Diary','Notes','Learn'],kind)}</select><select id="ct" aria-label="Category">${opt(['All',...C,...LC],cat)}</select></div>
-<div class="months">${MN.map((m,i)=>`<button data-m="${i}" class="${i==mo?'on':''}">${m} ${days(i).size}</button>`).join('')}</div><div class="two" style="margin-top:12px"><div class="card"><div class="cal">${g}</div></div><div class="card list"><div>${items.map(row).join('')||'<span class="m">Nothing here yet.</span>'}</div><div>${detail(items.find(i=>i.id==sel))}</div></div></div>`}
+return `<div class="row"><select id="yr" aria-label="Year">${opt([...new Set([now.getFullYear(),...all().map(i=>+i.d.slice(0,4))])].sort(),yr)}</select><select id="kd" aria-label="Type">${opt(['All','Diary','Notes','Learn'],kind)}</select><select id="ct" aria-label="Category">${catOpt(cat)}</select></div>
+<div class="cal-layout"><div class="months-v">${MN.map((m,i)=>`<button data-m="${i}" class="${i==mo?'on':''}"><span>${m}</span><span>(${days(i).size})</span></button>`).join('')}</div><div class="card list"><div>${items.map(row).join('')||'<span class="m">Nothing here yet.</span>'}</div><div>${detail(items.find(i=>i.id==sel))}</div></div></div>`}
 function searchPage(){return `<div class="row"><input id="q" style="flex:1;min-width:0" type="search" autocomplete="off" placeholder="hair, jan 5, jan 5 health, happy"><select id="so" aria-label="Sort"><option>Newest</option><option>Oldest</option><option>Most opened</option></select></div><div id="res"></div>`}
 function find(){let q=$('#q').value.toLowerCase().replace(/\b(list|all)\b/g,''),m=-1,d=0;
 q=q.replace(/\b(?:(\d{1,2})\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b(?:\s+(\d{1,2})\b)?/,(s,a,b,c)=>{m=MN.findIndex(x=>x.toLowerCase()==b);d=+(a||c||0);return ''});
@@ -74,12 +1638,41 @@ if(!w.length&&m<0){$('#res').innerHTML='<p class="m">Start typing. Nothing you s
 const r=all().filter(i=>(m<0||+i.d.slice(5,7)==m+1&&(!d||+i.d.slice(8)==d))&&w.every(t=>[i.t,i.x,i.c,i.k,i.key,i.next,i.src,i.d].join(' ').toLowerCase().includes(t)))
 .sort((a,b)=>o=='Oldest'?a.d.localeCompare(b.d):o=='Most opened'?(V[b.id]||0)-(V[a.id]||0):b.d.localeCompare(a.d));
 $('#res').innerHTML=`<p class="m">${r.length} found</p><div class="two"><div>${r.slice(0,40).map(row).join('')}</div><div>${detail(r.find(i=>i.id==sel))}</div></div>`}
-function scorePage(){const y=today.slice(0,4),keys=Object.keys(E).filter(k=>k.startsWith(y)),bar=(n,p)=>`<div class="bar">${esc(n)}<span><u style="width:${p}%"></u></span>${p}%</div>`;
-return rings()+`<div class="two"><div class="card"><h3>Month by month</h3>${MN.slice(0,now.getMonth()+1).map((m,i)=>bar(m,avg(k=>k.startsWith(y+'-'+String(i+1).padStart(2,'0'))))).join('')}</div><div class="card"><h3>Habits this year</h3>${habits.map(h=>bar(h,Math.round(100*keys.filter(k=>E[k].done.includes(h)).length/(keys.length||1)))).join('')}</div></div>`}
+let _chartPoints=[];
+function scoreYears(){return [...new Set([now.getFullYear(),...Object.keys(E).map(k=>+k.slice(0,4))])].sort()}
+function yearDailyPoints(y){const pts=[];const start=new Date(y,0,1),end=new Date(y,11,31);for(let d=new Date(start);d<=end;d.setDate(d.getDate()+1)){const k=iso(d);const sc=E[k]?pct(E[k]):0;pts.push({k,label:d.toLocaleDateString('en-GB',{day:'numeric',month:'short'}),score:sc,has:!!E[k]})}return pts}
+function scoreChartHTML(years){
+if(scoreMode=='overall'){
+const W=760,H=240,pL=44,pR=16,pT=20,pB=32,pw=W-pL-pR,ph=H-pT-pB;
+const bw=Math.max(28,Math.min(72,(pw/Math.max(1,years.length))*0.55));
+const bars=years.map((yy,i)=>{const val=avg(k=>k.startsWith(yy+'-'));const x=pL+((i+0.5)/Math.max(1,years.length))*pw-bw/2;const h=(val/100)*ph;const yt=pT+ph-h;return `<rect x="${x}" y="${yt}" width="${bw}" height="${h}" rx="6" fill="var(--mint)"/><text x="${x+bw/2}" y="${yt-6}" fill="#eef3f1" font-size="11" text-anchor="middle">${val}%</text><text x="${x+bw/2}" y="${H-10}" fill="#8a9b94" font-size="11" text-anchor="middle">${yy}</text>`}).join('');
+return `<div class="card"><h3>Overall — Year by year (0–100)</h3><div class="chart-wrap"><svg viewBox="0 0 ${W} ${H}"><line x1="${pL}" y1="${pT}" x2="${pL}" y2="${pT+ph}" stroke="#1f1f1f"/><line x1="${pL}" y1="${pT+ph}" x2="${W-pR}" y2="${pT+ph}" stroke="#1f1f1f"/><text x="${pL-8}" y="${pT+4}" fill="#8a9b94" font-size="11" text-anchor="end">100</text><text x="${pL-8}" y="${pT+ph/2}" fill="#8a9b94" font-size="11" text-anchor="end">50</text><text x="${pL-8}" y="${pT+ph}" fill="#8a9b94" font-size="11" text-anchor="end">0</text>${bars}</svg></div></div>`;
+}
+const y=+scoreMode,pts=yearDailyPoints(y);_chartPoints=pts;
+const W=760,H=240,pL=40,pR=14,pT=16,pB=32,pw=W-pL-pR,ph=H-pT-pB;
+const coords=pts.map((d,i)=>({...d,x:pL+(pts.length<=1?0:(i/(pts.length-1))*pw),y:pT+ph-(d.score/100)*ph}));
+_chartPoints=coords;
+const path=coords.map((p,i)=>`${i?'L':'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+const ml=MN.map((m,i)=>`<text x="${pL+(i/11)*pw}" y="${H-10}" fill="#8a9b94" font-size="11" text-anchor="middle">${m}</text>`).join('');
+return `<div class="card"><h3>${y} — Month by month (0–100)</h3><div class="chart-wrap"><svg id="monthSvg" viewBox="0 0 ${W} ${H}"><line x1="${pL}" y1="${pT}" x2="${pL}" y2="${pT+ph}" stroke="#1f1f1f"/><line x1="${pL}" y1="${pT+ph}" x2="${W-pR}" y2="${pT+ph}" stroke="#1f1f1f"/><text x="${pL-8}" y="${pT+4}" fill="#8a9b94" font-size="11" text-anchor="end">100</text><text x="${pL-8}" y="${pT+ph/2}" fill="#8a9b94" font-size="11" text-anchor="end">50</text><text x="${pL-8}" y="${pT+ph}" fill="#8a9b94" font-size="11" text-anchor="end">0</text>${ml}<path d="${path}" fill="none" stroke="var(--mint)" stroke-width="2"/><line id="curLine" x1="${pL}" y1="${pT}" x2="${pL}" y2="${pT+ph}" stroke="#eef3f1" stroke-width="1" stroke-dasharray="4 3" opacity="0"/><circle id="curDot" cx="${pL}" cy="${pT+ph}" r="4" fill="var(--mint)" opacity="0"/></svg></div></div>`;
+}
+function bindChartCursor(){const svg=$('#monthSvg'),line=$('#curLine'),dot=$('#curDot'),tip=$('#tip');if(!svg||!line||!dot||!tip)return;
+svg.onmousemove=e=>{if(!_chartPoints.length)return;const r=svg.getBoundingClientRect(),W=760,pL=40,pR=14;const tx=Math.max(pL,Math.min(W-pR,((e.clientX-r.left)/r.width)*W));const best=_chartPoints.reduce((a,b)=>Math.abs(b.x-tx)<Math.abs(a.x-tx)?b:a);line.setAttribute('x1',best.x);line.setAttribute('x2',best.x);line.setAttribute('opacity','0.9');dot.setAttribute('cx',best.x);dot.setAttribute('cy',best.y);dot.setAttribute('opacity','1');tip.style.display='block';tip.style.left=(e.clientX+12)+'px';tip.style.top=(e.clientY-28)+'px';tip.textContent=best.label+': '+best.score+'%'+(best.has?'':' (no entry)')};
+svg.onmouseleave=()=>{line.setAttribute('opacity','0');dot.setAttribute('opacity','0');tip.style.display='none'}}
+function scorePage(){const years=scoreYears();if(scoreMode=='overall'&&!showOverall())scoreMode=String(now.getFullYear());
+const ym=today.slice(0,7),mkeys=Object.keys(E).filter(k=>k.startsWith(ym)),bar=(n,p)=>`<div class="bar">${esc(n)}<span><u style="width:${p}%"></u></span>${p}%</div>`;
+const yBtns=years.map(y=>`<button data-sm="${y}" class="${scoreMode==String(y)?'on':''}">${y}</button>`).join('')+(showOverall()?`<button data-sm="overall" class="${scoreMode=='overall'?'on':''}">Overall</button>`:'');
+const ySel=scoreMode=='overall'?today.slice(0,4):scoreMode;
+return rings()+`<div class="row">${yBtns}</div>${scoreChartHTML(years)}<div class="two"><div class="card"><h3>Month by month (${ySel})</h3>${MN.map((m,i)=>bar(m,avg(k=>k.startsWith(ySel+'-'+String(i+1).padStart(2,'0'))))).join('')}</div><div class="card"><h3>Habits this month</h3>${habits.map(h=>bar(h,Math.round(100*mkeys.filter(k=>E[k].done.includes(h)).length/(mkeys.length||1)))).join('')}</div></div>`}
 function setPage(){const list=(a,k,l)=>`<div class="card"><h3>${l}</h3>${a.map((h,i)=>`<div class="row"><input data-n="${k}${i}" value="${esc(h)}" aria-label="Name"><button data-rm="${k}${i}">Remove</button></div>`).join('')}<div class="row"><input id="new${k}" placeholder="New name"><button id="add${k}">Add</button></div></div>`;
-return list(habits,'h','Daily ticks')+list(LC,'c','Learn categories')+`<div class="card"><h3>Import from Notion</h3><p class="m">${L.length} learnings are loaded. Pick another Notion CSV to add more; repeats are skipped.</p><input type="file" id="csv" accept=".csv"></div>${syncCard()}`}
-const P={today:['Today',todayPage],cal:['Calendar',calPage],search:['Search',searchPage],Happy:['Happy',calPage],Sad:['Sad',calPage],score:['Scores',scorePage],set:['Settings',setPage]};
-function draw(){$('#title').textContent=P[page][0];$('#main').innerHTML=P[page][1]();$('#nav').innerHTML='<img src="'+$('header img').src+'" alt="DH" style="width:90px">'+Object.keys(P).map(k=>`<button data-p="${k}" class="${k==page?'on':''}">${P[k][0]}</button>`).join('');$('#fab').textContent='✎ Write';$('#top').innerHTML=page=='today'?['diary','notes','learn'].map(k=>`<button data-go="${k}" aria-label="Go to ${k}">${k[0].toUpperCase()}↓</button>`).join(' '):'<button data-today="1">Today</button>';if(page=='search')find()}
+const logoSrc=getLogo();
+return `<div class="card"><h3>Branding</h3><div class="row"><input type="file" id="logoFile" accept="image/*" style="flex:1;min-width:0"><button id="logoRm" ${logoSrc?'':'disabled'}>Remove logo</button></div><p class="m">Saved on this device only (resized to 128×128).</p></div>`
++`<div class="card"><h3>Scores options</h3><label class="setting-check"><input type="checkbox" id="ovToggle" ${showOverall()?'checked':''}><span>Show Overall progress button in Scores</span></label></div>`
++list(habits,'h','Daily ticks')+list(LC,'c','Learn categories')+`<div class="card"><h3>Import from Notion</h3><p class="m">${L.length} learnings are loaded. Pick another Notion CSV to add more; repeats are skipped.</p><input type="file" id="csv" accept=".csv"></div>${syncCard()}`}
+const P={today:['Today',todayPage],cal:['Calendar',calPage],search:['Search',searchPage],score:['Scores',scorePage],set:['Settings',setPage]};
+function draw(){applyLogo();$('#title').textContent=P[page][0];$('#main').innerHTML=P[page][1]();const ls=getLogo();$('#nav').innerHTML=(ls?`<img src="${ls}" alt="Logo" style="width:72px;height:72px;object-fit:cover;border-radius:12px">`:'')+Object.keys(P).map(k=>`<button data-p="${k}" class="${k==page?'on':''}">${P[k][0]}</button>`).join('');$('#fab').textContent='✎ Write';
+$('#top').innerHTML=page=='today'?['diary','notes','learn'].map(k=>`<button data-go="${k}" aria-label="Go to ${k}">${k[0].toUpperCase()}↓</button>`).join(' '):(page=='cal'?`<button id="openCalPop" class="${calPopOpen?'on':''}">Calendar</button> `:'')+'<button data-today="1">Today</button>';
+if(page=='search')find();if(page=='score')bindChartCursor();renderCalPop()}
 let D=null;
 const pics=k=>{const a=(k=='d'?get(day).p:D.p)||[];return a.map((u,i)=>`<img class="thumb" src="${img(u)}" alt="Photo"><button data-del="${k}${i}" aria-label="Remove photo">✕</button>`).join('')+(a.length<3?`<div class="row"><button data-cam="${k}">📷 Camera</button><button data-up="${k}">⬆ Upload</button><span class="m">${a.length}/3 photos</span></div>`:'')};
 const say=(k,m)=>$('#pk-'+k).insertAdjacentHTML('beforeend',`<p class="m">${m}</p>`);
@@ -88,13 +1681,19 @@ function pickPic(k,live){const n=document.createElement('input');n.type='file';n
 async function camera(k){if(matchMedia('(pointer:coarse)').matches)return pickPic(k,true);let s;try{s=await navigator.mediaDevices.getUserMedia({video:true})}catch(e){return say(k,'The camera is not available here. Use Upload.')}
 const o=document.createElement('div');o.id='cam';o.innerHTML='<video autoplay playsinline muted></video><button class="on">Capture</button><button>Cancel</button>';$('#app').append(o);const v=o.querySelector('video'),[take,no]=o.querySelectorAll('button');v.srcObject=s;const end=()=>{s.getTracks().forEach(t=>t.stop());o.remove()};no.onclick=e=>{e.stopPropagation();end()};take.onclick=e=>{e.stopPropagation();if(!v.videoWidth)return;const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);c.toBlob(b=>{end();addPic(b,k)},'image/jpeg',.85)}}
 function menu(o){$('#nav').classList.toggle('open',o);$('#shade').style.display=o?'block':'none'}
-function go(p){page=p;sel='';if(P[p][1]==calPage){kind='All';cat=C.includes(p)?p:'All';const l=all().filter(i=>cat=='All'||i.c==cat).map(i=>i.d).filter(d=>d<=today).sort().pop()||today;yr=+l.slice(0,4);mo=+l.slice(5,7)-1}menu(false);draw();$('#scroll').scrollTop=0;if(p=='search')$('#q').focus()}
+function go(p){page=p;sel='';calPopOpen=false;if(P[p][1]==calPage){kind='All';cat='All';const l=all().map(i=>i.d).filter(d=>d<=today).sort().pop()||today;yr=+l.slice(0,4);mo=+l.slice(5,7)-1}menu(false);draw();$('#scroll').scrollTop=0;if(p=='search')$('#q').focus()}
 const down=id=>$('#'+id).scrollIntoView({behavior:'smooth'});
 function csv(t){const R=[[]];let f='',q=0;for(let i=0;i<t.length;i++){const c=t[i];if(q){if(c=='"'){if(t[i+1]=='"'){f+=c;i++}else q=0}else f+=c}else if(c=='"')q=1;else if(c==','){R.at(-1).push(f);f=''}else if(c=='\n'){R.at(-1).push(f.replace(/\r$/,''));f='';R.push([])}else f+=c}R.at(-1).push(f);const h=R.shift().map(x=>x.replace('\ufeff',''));return R.map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]||''])))}
-$('#app').onclick=ev=>{if(ev.target.id=='shade')return menu(false);const b=ev.target.closest('button');if(!b)return;const d=b.dataset,id=b.id;
+$('#app').onclick=ev=>{if(ev.target.id=='shade')return menu(false);
+const pop=$('#calPop');if(calPopOpen&&pop&&!pop.contains(ev.target)&&ev.target.id!='openCalPop'){calPopOpen=false;renderCalPop();const ob=$('#openCalPop');if(ob)ob.classList.remove('on')}
+const b=ev.target.closest('button');if(!b)return;const d=b.dataset,id=b.id;
 if(id=='menu')return menu(true);if(d.p)return go(d.p);if(id=='find')return go('search');
+if(id=='openCalPop'){calPopOpen=!calPopOpen;return draw()}
+if(id=='closeCalPop'){calPopOpen=false;return draw()}
+if(id=='logoRm'){try{localStorage.removeItem(LOGO_KEY)}catch{}return draw()}
+if(d.sm){scoreMode=d.sm;return draw()}
 if(d.today){day=today;ed='';D=null;return go('today')}if(d.cam)return camera(d.cam);if(d.up)return pickPic(d.up);if(d.del){const k=d.del[0];(k=='d'?edit(day).p:D.p).splice(d.del.slice(1),1);$('#pk-'+k).innerHTML=pics(k);return}if(id=='fab'){if(page!='today')go('today');return down('diary')}if(d.go)return down(d.go);
-if(d.d){const i=all().find(i=>i.d==d.d&&(kind=='All'||i.k==kind)&&(cat=='All'||i.c==cat));if(i){sel=i.id;return draw()}day=d.d;return go('today')}
+if(d.d){const i=all().find(i=>i.d==d.d&&(kind=='All'||i.k==kind)&&(cat=='All'||i.c==cat));if(i){sel=i.id;calPopOpen=false;return draw()}day=d.d;return go('today')}
 if(d.s){sel=d.s;V[sel]=(V[sel]||0)+1;return page=='search'?find():draw()}
 if(d.e){const i=all().find(x=>x.id==d.e);day=i.d;ed=i.k=='Learn'?i.id:'';D=ed?{...i,p:[...(i.p||[])]}:null;go('today');return down(i.k.toLowerCase())}
 if(d.h){const e=edit(day),h=habits[d.h];e.done=e.done.includes(h)?e.done.filter(x=>x!=h):[...e.done,h];e.n=habits.length}
@@ -105,7 +1704,10 @@ else if(id=='addn'){const v=$('#nt').value.trim();if(!v)return;N.push({id:'n'+Da
 else if(id=='addl'){const g=i=>$('#'+i).value.trim();if(!g('lt'))return $('#lt').focus();const o={t:g('lt'),c:g('lc'),x:g('lx'),src:g('ls'),key:g('lk'),next:g('ln'),r:+g('lr'),p:D.p||[]};if(ed)Object.assign(L.find(l=>l.id==ed),o);else L.push({id:'l'+Date.now()+Math.random().toString(36).slice(2,6),d:day,...o});ed='';D=null;b.textContent='Saved';return setTimeout(draw,600)}
 else return;const y=$('#scroll').scrollTop;draw();$('#scroll').scrollTop=y};
 $('#app').oninput=ev=>{const t=ev.target;if(t.id=='t')edit(day).t=t.value;if(t.id=='x')edit(day).x=t.value;if(t.id=='q')find();const K={lt:'t',lc:'c',lx:'x',ls:'src',lk:'key',ln:'next',lr:'r'}[t.id];if(K)D[K]=t.value};
-$('#app').onchange=async ev=>{const t=ev.target,i=t.id;if(i=='so')return find();if(i=='date'&&t.value)day=t.value;else if(i=='c')edit(day).c=t.value;else if(i=='yr')yr=+t.value;else if(i=='kd')kind=t.value;else if(i=='ct')cat=t.value;else if(i=='csv'&&t.files[0])csv(await t.files[0].text()).forEach(addLearn);else if(t.dataset.n&&t.value.trim())(t.dataset.n[0]=='h'?habits:LC)[t.dataset.n.slice(1)]=t.value.trim();else return;draw()};
+$('#app').onchange=async ev=>{const t=ev.target,i=t.id;
+if(i=='ovToggle'){try{localStorage.setItem(OVERALL_KEY,String(t.checked))}catch{}return draw()}
+if(i=='logoFile'&&t.files[0]){try{const bm=await createImageBitmap(t.files[0]),c=document.createElement('canvas');c.width=128;c.height=128;const ctx=c.getContext('2d'),sd=Math.min(bm.width,bm.height);ctx.drawImage(bm,(bm.width-sd)/2,(bm.height-sd)/2,sd,sd,0,0,128,128);localStorage.setItem(LOGO_KEY,c.toDataURL('image/png'))}catch{alert('Could not save logo.')}return draw()}
+if(i=='so')return find();if(i=='date'&&t.value)day=t.value;else if(i=='c')edit(day).c=t.value;else if(i=='yr')yr=+t.value;else if(i=='kd')kind=t.value;else if(i=='ct')cat=t.value;else if(i=='csv'&&t.files[0])csv(await t.files[0].text()).forEach(addLearn);else if(t.dataset.n&&t.value.trim())(t.dataset.n[0]=='h'?habits:LC)[t.dataset.n.slice(1)]=t.value.trim();else return;draw()};
 let M={},PH={},url='',key='',since=0,timer,busy=false,db,status='Not connected yet';
 const DEF=JSON.stringify({habits,LC});
 const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('dhj',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
@@ -131,8 +1733,10 @@ await persist();if(got||page=='set')redraw()}catch(e){status='Not synced: '+e.me
 function syncCard(){return `<div class="card f"><h3>Google Sheet connection</h3><input id="su" placeholder="Web app URL" value="${esc(url)}"><input id="sk" type="password" placeholder="Secret key" value="${esc(key)}"><button id="connect" class="on">Connect and sync</button><p class="m">${esc(status)}</p><button id="backup">Download backup</button></div>`}
 $('#app').addEventListener('click',ev=>{const id=ev.target.id;if(id=='connect'){url=$('#su').value.trim();key=$('#sk').value.trim();since=0;status='Syncing…';persist();draw();return sync()}
 if(id=='backup'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({records:records(),photos:PH})],{type:'application/json'}));a.download='dh-journal-'+today+'.json';a.click();return}queue()});
-for(const t of ['input','change'])$('#app').addEventListener(t,ev=>{if(!['q','su','sk','so','nt'].includes(ev.target.id))setTimeout(queue,0)});
+for(const t of ['input','change'])$('#app').addEventListener(t,ev=>{if(!['q','su','sk','so','nt','logoFile','ovToggle'].includes(ev.target.id))setTimeout(queue,0)});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)return queue();if(iso(new Date())!=today)location.reload();else sync()});
 addEventListener('online',sync);setInterval(sync,60000);
 (async()=>{db=await idb();const s=await tx('readonly',o=>o.get('state'));if(s){({M,url,key,since,V,PH}=s);for(const k in M)apply(k,JSON.parse(M[k].s))}else M['s:main']={u:0,s:DEF};draw();sync();navigator.storage?.persist?.();if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})().catch(e=>{document.body.textContent='Could not open storage: '+e.message});
 </script></body></html>
+index.html
+Displaying index.html.
